@@ -13,10 +13,16 @@
 术语：行 = 开关所属的那一条；卡片 = 一个容器里排着好几行的控件；内联布局 = 渠道行自带开关。
 """
 import re
+from collections.abc import Callable, Iterable, Mapping
+from typing import TypeAlias, cast
+from xml.etree.ElementTree import Element
 
 # 顶部带阈值归 tool/geometry.py（#1431）：这里显式 re-export，`named_nodes` 的默认值与
 # `summary()` 都取它，`from row import TOP_BAND` 的老调用点不必改。
 from geometry import SHORT_CONTAINER_MAX, TOP_BAND as TOP_BAND
+
+Bounds: TypeAlias = tuple[int, int, int, int]
+Point: TypeAlias = tuple[int, int]
 
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 LISTS = re.compile(r"ListView|RecyclerView|ScrollView", re.I)
@@ -38,16 +44,17 @@ STATE_WORDS = ("开", "关", "已开启", "已关闭", "开启", "关闭", "ON",
 STATE_SUFFIXES = tuple(f"，{word}" for word in STATE_WORDS) + tuple(f",{word}" for word in STATE_WORDS)
 
 
-def strip_state_suffix(title):
+def strip_state_suffix(title: str) -> str:
     for suffix in STATE_SUFFIXES:
         if title.endswith(suffix) and len(title) > len(suffix):
             return title[:-len(suffix)].rstrip()
     return title
 
 
-def bounds(node):
+def bounds(node: Element) -> Bounds:
     m = BOUNDS.match(node.get("bounds", _BLANK))
-    return tuple(map(int, m.groups())) if m else (0, 0, 0, 0)
+    # typeshed 把正则分组标成变长 tuple；BOUNDS 固定四组整数，这里收窄回四元组。
+    return cast(Bounds, tuple(map(int, m.groups()))) if m else (0, 0, 0, 0)
 
 
 def icon_hit(node):
@@ -87,7 +94,7 @@ def ident(node):
             node.get("bounds") or _BLANK)
 
 
-def unique(nodes):
+def unique(nodes: Iterable[Element]) -> list[Element]:
     """去掉 dump 里重复出现的同一个控件，保留先读到的那份。"""
     seen, out = set(), []
     for node in nodes:
@@ -98,7 +105,7 @@ def unique(nodes):
     return out
 
 
-def line(node, parents, max_depth=None):
+def line(node: Element | None, parents: Mapping[Element, Element], max_depth: int | None = None) -> Element | None:
     """文字所在的行。ListView 的行常常不可点（点击由列表处理），到列表的直接子项为止。
     max_depth 是往上检查的节点数上限（含起点）；None 表示一直找到根节点。"""
     seen = 0
@@ -119,19 +126,19 @@ def is_switch(node):
     return node.get("checkable") == "true" and "RadioButton" not in (node.get("class") or _BLANK)
 
 
-def switches_in(node, on_screen):
+def switches_in(node: Element, on_screen: Callable[[Element], bool]) -> list[Element]:
     """node 子树里的开关。node 自己不算——问的是「一行里有几个开关」。
     同一个开关被 dump 吐出两份时只算一个，否则一行会被读成「开关 2 个」而放弃（#510）。"""
     return unique([x for x in node.iter() if x is not node and is_switch(x) and on_screen(x)])
 
 
-def switch_class(node):
+def switch_class(node: Element) -> bool:
     """类名里带 Switch 的控件（含各家 HwSwitch）；TextSwitcher 是文字轮播，不是开关。"""
     cls = node.get("class") or _BLANK
     return "Switch" in cls and "Switcher" not in cls
 
 
-def disabled_at(root, xy, depth=SWITCH_ROW_DEPTH):
+def disabled_at(root: Element, xy: Point, depth: int = SWITCH_ROW_DEPTH) -> bool:
     """点这个位置拨的是不是一个灰掉的开关：落点上的开关控件，或它往上 depth 层以内的所在行，
     带 enabled="false" 就算。灰态可能落在整张卡片上，也可能只落在内层 Switch 上，两边都认（#333）。
     灰掉的开关点了也不会变（多由上级开关禁用），调用方据此不点、也不报成拨不动。
@@ -145,7 +152,8 @@ def disabled_at(root, xy, depth=SWITCH_ROW_DEPTH):
         l, t, r, b = bounds(n)
         if not (l <= xy[0] <= r and t <= xy[1] <= b):
             continue
-        cur, steps = n, 0
+        cur: Element | None = n
+        steps = 0
         while cur is not None and steps <= depth:
             if cur.get("enabled") == "false":
                 return True
@@ -154,7 +162,7 @@ def disabled_at(root, xy, depth=SWITCH_ROW_DEPTH):
     return False
 
 
-def control(node, on_screen):
+def control(node: Element, on_screen: Callable[[Element], bool]) -> Element:
     """开关控件的本体。checkable 标在整张卡片上时，卡片中心落在标题与开关之间的空白里，点它不生效；
     取卡片里最内层的开关类控件。同一层出现不止一个时认不出是哪一个，退回卡片自己。"""
     depth, found = -1, []
@@ -187,16 +195,17 @@ def same_row(a, b, title_a, title_b):
     return a[0] < b[2] and b[0] < a[2]
 
 
-def dedupe(items):
+def dedupe[*Rest](items: Iterable[tuple[str, bool, Bounds, *Rest]]) -> list[tuple[str, bool, Bounds, *Rest]]:
     """同一行只留最靠右的候选：整行可点与行内开关会各读到一个，整行那个的落点是卡片中心。
     items 与返回都是 [(标题, checked, bounds, …)]；前三项之外的东西原样带着走（#608 的标题落点），
     保留哪一条就留哪一条的。两列各自成行，都保留。"""
-    rows = []
+    rows: list[tuple[str, bool, Bounds, *Rest]] = []
     for sw in sorted(items, key=lambda s: (s[2][1] + s[2][3]) // 2):
         if rows and same_line(rows[-1][2], sw[2]):
             if same_row(rows[-1][2], sw[2], rows[-1][0], sw[0]):
                 if (sw[2][0] + sw[2][2]) // 2 > (rows[-1][2][0] + rows[-1][2][2]) // 2:
-                    rows[-1] = sw if sw[0] else (rows[-1][0],) + sw[1:]
+                    # `(rows[-1][0],) + sw[1:]` 保持第 0 项外的尾部原样；mypy 1.18 对可变元组的切片拼合收不回原形状。
+                    rows[-1] = sw if sw[0] else cast(tuple[str, bool, Bounds, *Rest], (rows[-1][0],) + sw[1:])
             else:
                 rows.append(sw)
         else:
@@ -204,7 +213,12 @@ def dedupe(items):
     return rows
 
 
-def own(node, parents, on_screen, max_depth=None):
+def own(
+    node: Element,
+    parents: Mapping[Element, Element],
+    on_screen: Callable[[Element], bool],
+    max_depth: int | None = None,
+) -> tuple[Element | None, list[Element]]:
     """node 所在的行和行里的开关。行里不止一个开关时（几个渠道排在同一张卡片里），
     从 node 往上找第一个含开关的控件；它只含一个开关才算这一行。
     行里仍然不止一个开关时照样返回，由调用方决定是放弃还是按别的方式挑。"""
@@ -213,7 +227,7 @@ def own(node, parents, on_screen, max_depth=None):
         return None, []
     boxes = switches_in(container, on_screen) or (
         [container] if container.get("checkable") == "true" else [])
-    inner = node
+    inner: Element | None = node
     while len(boxes) > 1 and inner is not None and inner is not container:
         found = switches_in(inner, on_screen)
         if found:
@@ -229,7 +243,14 @@ def switch_row(node, parents, depth=SWITCH_ROW_DEPTH):
     return any("RadioButton" not in (n.get("class") or _BLANK) for n in boxes)
 
 
-def named_nodes(root, on_screen, name, screen_h, top_band=TOP_BAND, systemui_text=False):
+def named_nodes(
+    root: Element,
+    on_screen: Callable[[Element], bool],
+    name: str,
+    screen_h: int,
+    top_band: float = TOP_BAND,
+    systemui_text: bool = False,
+) -> list[tuple[str, Bounds, Element]]:
     """按名字筛「可能是这一行」的文字节点：[(文字, bounds, 节点)]。
 
     与 `Screen.texts()` 同一套取值，再叠三条认行的前置筛选：名字完全相等、顶边不在顶部带
@@ -255,7 +276,13 @@ def named_nodes(root, on_screen, name, screen_h, top_band=TOP_BAND, systemui_tex
     return out
 
 
-def title_label(switch, parents, on_screen, screen_h, max_depth=SWITCH_ROW_DEPTH):
+def title_label(
+    switch: Element,
+    parents: Mapping[Element, Element],
+    on_screen: Callable[[Element], bool],
+    screen_h: int,
+    max_depth: int = SWITCH_ROW_DEPTH,
+) -> tuple[str, Element | None]:
     """(标题, 标题文字的节点)：往上找到第一个带文字的祖先。容器矮（就是一行）时分不清标题和说明，
     取最上面那段；容器高（是一整张列表）时取竖直方向离开关最近的文字。两种都不取「贴着另一个开关」的
     文字——它是别的开关行的标题，本行没有文字时宁可空着（#1448）。
@@ -313,9 +340,10 @@ def title_label(switch, parents, on_screen, screen_h, max_depth=SWITCH_ROW_DEPTH
                     break
             title, chosen = best[3], best[4]
             break
-        node = parents.get(node)
-        if node is None:
+        parent = parents.get(node)
+        if parent is None:
             break
+        node = parent
     return title or label, chosen
 
 
@@ -326,7 +354,13 @@ def title_of(switch, parents, on_screen, screen_h, max_depth=SWITCH_ROW_DEPTH):
     return strip_state_suffix(title_label(switch, parents, on_screen, screen_h, max_depth)[0])
 
 
-def title_hit(switch, parents, on_screen, screen_h, max_depth=SWITCH_ROW_DEPTH):
+def title_hit(
+    switch: Element,
+    parents: Mapping[Element, Element],
+    on_screen: Callable[[Element], bool],
+    screen_h: int,
+    max_depth: int = SWITCH_ROW_DEPTH,
+) -> tuple[str, Point | None]:
     """(标题, 标题文字的落点)：点它等于点整行标题。只认行标题的页面点开关本体不拨，
     `off()` 在回读没变时改点这里（#608）。行里没有独立标题时落点为 None。"""
     title, node = title_label(switch, parents, on_screen, screen_h, max_depth)
@@ -336,7 +370,7 @@ def title_hit(switch, parents, on_screen, screen_h, max_depth=SWITCH_ROW_DEPTH):
     return strip_state_suffix(title), ((l + r) // 2, (t + b) // 2)
 
 
-def path(node, parents, depth=PATH_DEPTH):
+def path(node: Element | None, parents: Mapping[Element, Element], depth: int = PATH_DEPTH) -> list[tuple[str, str, int]]:
     """从 node 往上的控件链数据：(类名, 'cs' 标志, 子树里的开关数)。到滚动容器为止，不含页面文字。"""
     out = []
     while node is not None and len(out) < depth:
@@ -350,7 +384,7 @@ def path(node, parents, depth=PATH_DEPTH):
     return out
 
 
-def link(node, parents, depth=PATH_DEPTH):
+def link(node: Element | None, parents: Mapping[Element, Element], depth: int = PATH_DEPTH) -> str:
     """控件链的显示形式：类名、可点 c / 可滚动 s、子树里的开关数。不含页面文字，适配新系统靠它。"""
     return "结构 " + " < ".join(
         f"{(cls or 'node').rsplit('.', 1)[-1]}{':' + flags if flags else ''}#{count}"

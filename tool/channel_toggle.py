@@ -7,11 +7,13 @@
 时间不在这里：退避多久、循环几次都留在执行侧，`verdict()` 只按 `attempt` 与传入的 `tries` 数次数。
 结局文案逐字照旧（`VANISHED_DETAIL`），记账仍由调用方的 `RULES` 决定。
 """
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 
-from row import disabled_at
-from screen_snapshot import Row
+from channel_decide import SwitchHit
+from row import Point, disabled_at
+from screen_snapshot import Row, ScreenSnapshot
 
 VANISHED_DETAIL = "渠道页或开关已变化，停止操作"
 
@@ -32,25 +34,33 @@ class SideEffect:
     undo: bool
 
 
-def row_of(switch):
+def row_of(switch: SwitchHit) -> Row:
     """认出的一行开关 → 判断用的 `Row`：拨动的决定只读这一行，不必为它再读一次屏。"""
     title, checked, (x, y) = switch
     return Row(title=title, bounds=(x, y, x, y), checked=checked, clickable=True)
 
 
-def can_click(row, want_on):
+def can_click(row: Row, want_on: bool) -> bool:
     """这一行要不要点：已经是目标态就不点。"""
     return row.checked != want_on
 
 
-def greyed(snapshot, xy):
+def greyed(snapshot: ScreenSnapshot, xy: Point) -> bool:
     """落点是不是灰掉的开关（系统锁定）：点了也不会变。判据只有一份，仍在 `row.disabled_at()`。"""
     if snapshot.tree is None:
         raise ValueError("判灰要页面树：先用 ScreenSnapshot.with_tree() 把 tree 装回")
     return disabled_at(snapshot.tree, xy)
 
 
-def verdict(row, channel_state, want_on, attempt, *, tries, denied=None):
+def verdict(
+    row: Row,
+    channel_state: str,
+    want_on: bool,
+    attempt: int,
+    *,
+    tries: int,
+    denied: bool | None = None,
+) -> ToggleVerdict:
     """点完重读之后的决定，不表达时间：重认次数由调用方传，退避时长也留在那里。
 
     `row` 是这一轮重认到的那一行（与点击同一帧）；`attempt` 从 0 数。
@@ -64,12 +74,12 @@ def verdict(row, channel_state, want_on, attempt, *, tries, denied=None):
     return ToggleVerdict.RETRY if attempt + 1 < tries else ToggleVerdict.UNCHANGED
 
 
-def vanished(reached):
+def vanished(reached: object) -> bool:
     """点后重认不到这一行（页面已变化或从列表消失）：不算已关，这一项停下来报未确认。"""
     return not reached
 
 
-def side_effect_verdict(extra, clicked):
+def side_effect_verdict(extra: Collection[object], clicked: bool) -> SideEffect:
     """点击后目标渠道之外还有变化：整批停止；只有点过这一行才点回去。"""
     stop = bool(extra)
     return SideEffect(stop=stop, undo=stop and clicked)

@@ -8,11 +8,16 @@
 快照的 `tree` 是节点级判定的来源（页眉 resource-id、祖先链上的 `visible-to-user`、行容器）；
 JSON 往返后的快照要先 `ScreenSnapshot.with_tree()` 装回树再送进来。
 """
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import TypeAlias
+from xml.etree.ElementTree import Element
 
 from geometry import HEADER_BAND, INLINE_ROW_MAX, TOP_BAND, TOP_TITLE_BAND, TOP_TITLE_WIDTH
-from row import SAME_LINE, bounds, link, named_nodes, own
-from screen_snapshot import on_screen, text_hits
+from row import SAME_LINE, Bounds, Point, bounds, link, named_nodes, own
+from screen_snapshot import ScreenSnapshot, on_screen, text_hits
+
+SwitchHit: TypeAlias = tuple[str, bool | None, Point]
 
 ALLOW = {"允许通知", "显示通知", "允許通知", "顯示通知", "Allow notifications", "Show notifications"}
 
@@ -30,48 +35,48 @@ VIVO_ACTIVITY = ".notification.settings.channels.NotificationSettingsActivity"
 _BLANK = ""
 
 
-def _label(node):
+def _label(node: Element) -> str:
     """节点的文字：text 优先、content-desc 兜底，去掉首尾空白。"""
     return (node.get("text") or node.get("content-desc") or _BLANK).strip()
 
 
-def vivo_page(focus):
+def vivo_page(focus: str) -> bool:
     return bool(focus) and focus.partition("/")[0] in VIVO_HOSTS and focus.endswith(VIVO_ACTIVITY)
 
 
 @dataclass(frozen=True)
 class Recognition:
     """一次认页的结果：认出的开关（标题、checked、落点）；没认出时 `why` 说明卡在哪。"""
-    switch: tuple | None = None
+    switch: SwitchHit | None = None
     why: str = ""
 
 
 @dataclass(frozen=True)
 class Candidate:
     """应用通知页上一个可能属于这个渠道的行：名字的落点、所在行容器与行里的开关。"""
-    bounds: tuple
-    row: object
-    boxes: tuple
+    bounds: Bounds
+    row: Element
+    boxes: tuple[Element, ...]
 
 
-def _root(snapshot):
+def _root(snapshot: ScreenSnapshot) -> Element:
     """认页要节点级判定；JSON 往返后的快照没有树，宁可直接说清楚也不静默判空。"""
     if snapshot.tree is None:
         raise ValueError("认页要页面树：先用 ScreenSnapshot.with_tree() 把 tree 装回")
     return snapshot.tree
 
 
-def _hits(snapshot, systemui_text):
+def _hits(snapshot: ScreenSnapshot, systemui_text: bool) -> list[tuple[str, Bounds, Element]]:
     return text_hits(_root(snapshot), snapshot.width, snapshot.height, systemui_text)
 
 
-def titled(snapshot, name):
+def titled(snapshot: ScreenSnapshot, name: str) -> bool:
     """页面顶部的标题就是这个渠道名：还停在渠道页。"""
     return any(hit.text == name and hit.bounds[1] < snapshot.height * TOP_BAND
                for hit in snapshot.texts)
 
 
-def top_title(snapshot, systemui_text=False):
+def top_title(snapshot: ScreenSnapshot, systemui_text: bool = False) -> str | None:
     """顶栏标题控件的文字（vivo：originui_vtoolbar_normal_title）。"""
     hits = _hits(snapshot, systemui_text)
     for t, b, n in hits:
@@ -85,17 +90,17 @@ def top_title(snapshot, systemui_text=False):
     return min(wide)[2] if wide else None
 
 
-def group_floor(snapshot):
+def group_floor(snapshot: ScreenSnapshot) -> int | None:
     """「类别」/「類別」分组标题的上沿。分组以上只有应用名和「允许通知」总开关，同名文字在那里不是渠道行。"""
     return group_floor_of((hit.text, hit.bounds) for hit in snapshot.texts)
 
 
-def group_floor_of(texts):
+def group_floor_of(texts: Iterable[tuple[str, Bounds, *tuple[object, ...]]]) -> int | None:
     """`Screen.texts()` 形状的 (文字, bounds, …) 上的分组上沿；`group_floor()` 的同一份判定。"""
     return min((b[1] for t, b, *_ in texts if t in CHANNEL_GROUP), default=None)
 
 
-def off_screen_name(snapshot, name):
+def off_screen_name(snapshot: ScreenSnapshot, name: str) -> bool:
     """同名行已经读进 dump、坐标却落在屏幕下沿之外：列表读到了后面的行，只差翻一页。
     标了不可见的节点（折叠屏合上时留下的另一块屏幕）不算：翻页看不到它，「在屏外」不说明还有下一页。"""
     root = _root(snapshot)
@@ -103,7 +108,7 @@ def off_screen_name(snapshot, name):
     for n in root.iter("node"):
         if _label(n) != name or bounds(n)[1] < snapshot.height:
             continue
-        node = n
+        node: Element | None = n
         while node is not None and node.get("visible-to-user") != "false":
             node = parents.get(node)
         if node is None:
@@ -111,11 +116,11 @@ def off_screen_name(snapshot, name):
     return False
 
 
-def allow_switches(snapshot):
+def allow_switches(snapshot: ScreenSnapshot) -> list[SwitchHit]:
     """页面上的「允许通知」开关。标题可能来自所在行，也可能只在开关自己的 content-desc 上（三星）。"""
-    found = [(row.title, row.checked,
-              ((row.bounds[0] + row.bounds[2]) // 2, (row.bounds[1] + row.bounds[3]) // 2))
-             for row in snapshot.rows if row.title in ALLOW]
+    found: list[SwitchHit] = [(row.title, row.checked,
+                               ((row.bounds[0] + row.bounds[2]) // 2, (row.bounds[1] + row.bounds[3]) // 2))
+                              for row in snapshot.rows if row.title in ALLOW]
     for n in _root(snapshot).iter("node"):
         label = _label(n)
         if (n.get("checkable") != "true" or label not in ALLOW
@@ -128,7 +133,12 @@ def allow_switches(snapshot):
     return found
 
 
-def candidates(snapshot, name, systemui_text=False, floor=None):
+def candidates(
+    snapshot: ScreenSnapshot,
+    name: str,
+    systemui_text: bool = False,
+    floor: int | None = None,
+) -> tuple[Candidate, ...]:
     """应用通知页上「可能是这个渠道」的行，按页面顺序：名字相等、不在「类别」分组以上、`own()` 收窄过。"""
     root = _root(snapshot)
     parents = {c: n for n in root.iter() for c in n}
@@ -145,7 +155,13 @@ def candidates(snapshot, name, systemui_text=False, floor=None):
     return tuple(out)
 
 
-def recognised_page(snapshot, name, focus, vivo_app=None, systemui_text=False):
+def recognised_page(
+    snapshot: ScreenSnapshot,
+    name: str,
+    focus: str,
+    vivo_app: str | None = None,
+    systemui_text: bool = False,
+) -> bool:
     """认页：标题在页面顶部（三星 One UI 在页眉带里），页面身份也还是这个渠道的页。"""
     if not focus or "AppNotification" in focus or not name:
         return False
@@ -161,7 +177,13 @@ def recognised_page(snapshot, name, focus, vivo_app=None, systemui_text=False):
     return True
 
 
-def recognise(snapshot, name, focus, vivo_app=None, systemui_text=False):
+def recognise(
+    snapshot: ScreenSnapshot,
+    name: str,
+    focus: str,
+    vivo_app: str | None = None,
+    systemui_text: bool = False,
+) -> Recognition:
     """同时确认渠道标题、设置页身份和明确的通知开关；绝不取页面第一个开关。"""
     if not recognised_page(snapshot, name, focus, vivo_app, systemui_text):
         return Recognition()
@@ -169,7 +191,12 @@ def recognise(snapshot, name, focus, vivo_app=None, systemui_text=False):
     return Recognition(switch=switches[0] if len(switches) == 1 else None)
 
 
-def recognise_inline(snapshot, name, focus="", systemui_text=False):
+def recognise_inline(
+    snapshot: ScreenSnapshot,
+    name: str,
+    focus: str = "",
+    systemui_text: bool = False,
+) -> Recognition:
     """应用通知页里渠道行自带开关（荣耀 MagicOS 10 / Android 16，#99）。
     只认标题与渠道名完全相同、全页唯一合格的一行：行里恰有一个开关、行高合理、行内没有应用总开关。
     同名文字可能不止一处（华为 HarmonyOS 4 的应用通知页把分组名写在列表里，和渠道名相同，#287）：
@@ -219,13 +246,19 @@ def recognise_inline(snapshot, name, focus="", systemui_text=False):
     return Recognition(switch=(name, boxes[0].get("checked") == "true", ((bl + br) // 2, (bt + bb) // 2)))
 
 
-def page_switch(snapshot, name, focus="", vivo_app=None, systemui_text=False):
+def page_switch(
+    snapshot: ScreenSnapshot,
+    name: str,
+    focus: str = "",
+    vivo_app: str | None = None,
+    systemui_text: bool = False,
+) -> Recognition:
     """渠道页的开关优先按「渠道页」认，认不出再按「应用通知页的内联行」认。"""
     got = recognise(snapshot, name, focus, vivo_app, systemui_text)
     return got if got.switch is not None else recognise_inline(snapshot, name, focus, systemui_text)
 
 
-def page_hint(snapshot, name, total=None):
+def page_hint(snapshot: ScreenSnapshot, name: str, total: int | None = None) -> str:
     """失败时的人话摘要：标题在顶部 / 列表 / 没有，允许通知开关几个，开关几个（不含页面文字）。
 
     `total` 是调用方另外独立读到的开关总数（`p.switches()`）：自绘开关的页面两次读取各截一张图，

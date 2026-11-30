@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from channel_decide import candidates, group_floor, off_screen_name, top_title, vivo_page
-from screen_snapshot import Intent, IntentKind, ScreenSnapshot
+from screen_snapshot import ChannelList, Intent, IntentKind, ScreenSnapshot
 
 # 第一段的两种走法。`direct` 先发渠道深链再认页；`app_page` 直接走应用通知页。
 DIRECT = "direct"
@@ -64,23 +64,30 @@ class Step:
     vivo_app: str | None = None
 
 
-def truncated(cid):
+def truncated(cid: str) -> bool:
     """三星等系统会把长渠道 ID 缩略成 'com.se...'（#95）：不能当真实 ID 深链或去重。"""
     return cid.endswith(("...", "…"))
 
 
-def channel_intent(pk, cid):
+def channel_intent(pk: str, cid: str) -> Intent:
     """渠道页深链：NEW_TASK|CLEAR_TASK 避免复用旧渠道，仍需核对真实页面。"""
     return Intent(IntentKind.SETTINGS, target=CHANNEL_SETTINGS,
                   extras=((APP_PACKAGE, pk), (CHANNEL_ID, cid)))
 
 
-def app_page_intent(pk):
+def app_page_intent(pk: str) -> Intent:
     """应用通知页深链：渠道深链被拦截或不能直达时从这里进。"""
     return Intent(IntentKind.SETTINGS, target=APP_SETTINGS, extras=((APP_PACKAGE, pk),))
 
 
-def route(channels, snap, *, pk, cid, vivo_seen=None):
+def route(
+    channels: ChannelList | None,
+    snap: ScreenSnapshot | None,
+    *,
+    pk: str,
+    cid: str,
+    vivo_seen: bool | None = None,
+) -> Route:
     """到这一页的走法：能直达就直达，不能就走应用通知页。
 
     `channels` 是调用方已经读到的通知清单（`toggle()` 那次 parse），`snap` 是决策时手机停在
@@ -95,8 +102,16 @@ def route(channels, snap, *, pk, cid, vivo_seen=None):
     return Route(DIRECT, (channel_intent(pk, cid),))
 
 
-def page_step(snap: ScreenSnapshot | None, *, name, vivo=False, alive=True, systemui_text=False,
-              vivo_app=None, seen=False):
+def page_step(
+    snap: ScreenSnapshot | None,
+    *,
+    name: str,
+    vivo: bool = False,
+    alive: bool = True,
+    systemui_text: bool = False,
+    vivo_app: str | None = None,
+    seen: bool = False,
+) -> Step:
     """应用通知页这一帧的下一步。
 
     `alive` 是调用方刚读到的「前台还在这张通知页上」：不在就直接收场，那一帧的 `snap` 已经
@@ -125,7 +140,7 @@ def page_step(snap: ScreenSnapshot | None, *, name, vivo=False, alive=True, syst
     return Step(StepAction.SCROLL, seen=seen, vivo_app=vivo_app)
 
 
-def after_click(*, settled, vivo):
+def after_click(*, settled: bool, vivo: bool) -> Step:
     """点完渠道行之后：vivo 进渠道页的转场慢，settle 等不到变化不代表没进去，照常认页；
     其余按「页面没变」收场。"""
     if not settled:
@@ -133,13 +148,13 @@ def after_click(*, settled, vivo):
     return Step(StepAction.RECOGNISE, stage=CLICK_NO_PAGE)
 
 
-def scroll_fallback(snap, name, *, vivo):
+def scroll_fallback(snap: ScreenSnapshot, name: str, *, vivo: bool) -> bool:
     """`scroll_more()` 说翻不动时还能不能自己滑一页：vivo 的列表可能没标 scrollable，
     而渠道行已经读进 dump、坐标在屏下（#336）。"""
     return bool(vivo and off_screen_name(snap, name))
 
 
-def after_scroll(*, stayed, moved=False):
+def after_scroll(*, stayed: bool, moved: bool = False) -> Step:
     """自己翻完一页之后：页面被滑走了就收场，滑了没动就是到底了。"""
     if not stayed:
         return Step(StepAction.STOP, stage=LEFT_PAGE)

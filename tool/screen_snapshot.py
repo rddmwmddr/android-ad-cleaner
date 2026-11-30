@@ -13,20 +13,46 @@
 按包探测的通知权限状态与 appops 模式不在这里：它们是一次额外 adb 往返，不随快照提前读。
 """
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from enum import StrEnum
+from enum import Enum, StrEnum
+from typing import Any, Final, Protocol, TypeAlias
+from xml.etree.ElementTree import Element
 
-from row import LISTS, bounds, control, dedupe, disabled_at, title_hit, unique
+from reader import Reader
+from row import LISTS, Bounds, Point, bounds, control, dedupe, disabled_at, title_hit, unique
 
 # 前台服务常驻通知的标记（#459）。13 及以前叫 mFgServiceShown，14 起框架改名为
 # mUserVisibleTaskShown（置位条件也从 FLAG_FOREGROUND_SERVICE 扩到 isFgsOrUij()，
 # 含机主发起的任务）。两个名字都认，否则新系统上这条排除静默不生效。
 FG_SERVICE_MARKS = ("mFgServiceShown=true", "mUserVisibleTaskShown=true")
 
+
+class _ShotMark(Enum):
+    UNSET = "unset"
+    NO_SHOT = "no_shot"
+
+
 # 自绘开关的截图惰性取一次：`_UNSET` 是「还没取」，`_NO_SHOT` 是「纯构造没有取图函数」
-_UNSET = object()
-_NO_SHOT = object()
+_UNSET: Final = _ShotMark.UNSET
+_NO_SHOT: Final = _ShotMark.NO_SHOT
+
+
+class PixelImage(Protocol):
+    """`pixel_on()` 只看截图的三件事：尺寸、转 RGB、按坐标取三通道像素。"""
+
+    @property
+    def size(self) -> tuple[int, int]: ...
+
+    def convert(self, mode: str) -> "PixelImage": ...
+
+    def getpixel(self, xy: Point) -> Sequence[int]: ...
+
+
+ScreenshotFn: TypeAlias = Callable[[], PixelImage]
+SwitchRowData: TypeAlias = tuple[str, bool, Bounds, Point | None, Element]
+SwitchRow: TypeAlias = tuple[str, bool, Point, Point | None]
+RawChannelMap: TypeAlias = dict[tuple[str, str], tuple[str, int, bool]]
 
 # dump 的 XML 词汇：只认 `<node>` 元素；缺属性时的空值收成常量，免得同一件事在三处各写一份字面量。
 NODE = "node"
@@ -81,9 +107,10 @@ class ScreenSnapshot:
     texts: tuple[TextHit, ...]
     signature: str
     can_scroll: bool
-    tree: object | None = field(default=None, compare=False, repr=False)
+    tree: Element | None = field(default=None, compare=False, repr=False)
 
-    def to_json(self):
+    # JSON 载荷的值横跨标量与嵌套列表字典，与 `plan.Plan.to_json` / `from_json` 同一边界用 `Any`。
+    def to_json(self) -> dict[str, Any]:
         return {
             "package": self.package,
             "activity": self.activity,
@@ -97,7 +124,7 @@ class ScreenSnapshot:
         }
 
     @classmethod
-    def from_json(cls, data):
+    def from_json(cls, data: Mapping[str, Any]) -> "ScreenSnapshot":
         return cls(
             package=data["package"],
             activity=data["activity"],
@@ -112,7 +139,7 @@ class ScreenSnapshot:
             can_scroll=data["can_scroll"],
         )
 
-    def with_tree(self, root):
+    def with_tree(self, root: Element | None) -> "ScreenSnapshot":
         """把页面树装回快照；快照 JSON 往返后 `tree` 是 None，认页前用它补齐。"""
         return replace(self, tree=root)
 
@@ -146,7 +173,8 @@ class Intent:
     target: str = ""
     extras: tuple[tuple[str, str], ...] = ()
 
-    def to_json(self):
+    # JSON 载荷的值横跨字符串、坐标对列表与键值列表，边界同 `ScreenSnapshot.to_json`。
+    def to_json(self) -> dict[str, Any]:
         return {"kind": self.kind.value,
                 "at": None if self.at is None else list(self.at),
                 "text": self.text,
@@ -154,7 +182,7 @@ class Intent:
                 "extras": [list(pair) for pair in self.extras]}
 
     @classmethod
-    def from_json(cls, data):
+    def from_json(cls, data: Mapping[str, Any]) -> "Intent":
         at = data.get("at")
         return cls(kind=IntentKind(data["kind"]),
                    at=None if at is None else tuple(at),
@@ -178,7 +206,7 @@ class Progress:
 
 # ---------- 从页面树取事实：与 Screen 的读屏方法同源 ----------
 
-def on_screen(node, width, height):
+def on_screen(node: Element, width: int, height: int) -> bool:
     """折叠屏合上时，dump 里还留着内屏那份节点，坐标在外屏之外（Issue #2）；点上去没反应。"""
     if node.get("visible-to-user") == "false":
         return False
@@ -188,7 +216,9 @@ def on_screen(node, width, height):
     return r > l and b > t and 0 <= cx < width and 0 <= cy < height
 
 
-def text_hits(root, width, height, systemui_text=False):
+def text_hits(
+    root: Element, width: int, height: int, systemui_text: bool = False
+) -> list[tuple[str, Bounds, Element]]:
     """[(文字, bounds, 节点)]：`Screen.texts()` 与屏幕快照共用的那一份筛选。"""
     out = []
     # 华为 HarmonyOS 4 把同一个控件吐出两次；按节点身份数行时会变成「同名 2 行」（#510）
@@ -201,13 +231,13 @@ def text_hits(root, width, height, systemui_text=False):
     return out
 
 
-def can_scroll(root):
+def can_scroll(root: Element) -> bool:
     """这一屏还能不能往下滚：有节点标了可滚动，或出现列表容器类名。"""
     return any(n.get("scrollable") == "true" or LISTS.search(n.get("class") or NO_CLASS)
                for n in root.iter(NODE))
 
 
-def pixel_on(img, l, t, r, b):
+def pixel_on(img: PixelImage, l: int, t: int, r: int, b: int) -> bool | None:
     """开关轨道取几个点：彩色（蓝/绿/橙，饱和度高）=开，灰白=关。"""
     w, h = img.size
     if not (0 <= l < r <= w and 0 <= t < b <= h):
@@ -218,14 +248,16 @@ def pixel_on(img, l, t, r, b):
     return max(max(pixel) - min(pixel) for pixel in samples) > 60
 
 
-def _self_drawn_on(shot, width, height, box):
+def _self_drawn_on(shot: PixelImage, width: int, height: int, box: Bounds) -> bool | None:
     """自绘开关按轨道颜色判；尺寸对不上就当未知（shot 为 None 时照旧在 .size 上抛，与旧实现一致）。"""
     if shot.size != (width, height):
         return None
     return pixel_on(shot, *box)
 
 
-def switch_row_data(root, width, height, screenshot=None):
+def switch_row_data(
+    root: Element, width: int, height: int, screenshot: ScreenshotFn | None = None
+) -> list[SwitchRowData]:
     """[(标题, checked, 开关本体 bounds, 标题落点, 控件节点)]，已经过 `dedupe`。
 
     `Screen.switch_rows()` 与屏幕快照共用这一份规则；自绘开关按颜色判断时要截图，
@@ -233,11 +265,11 @@ def switch_row_data(root, width, height, screenshot=None):
     """
     parent = {c: p for p in root.iter() for c in p}
 
-    def shown(n):
+    def shown(n: Element) -> bool:
         return on_screen(n, width, height)
 
-    out = []
-    shot = _UNSET
+    out: list[SwitchRowData] = []
+    shot: PixelImage | _ShotMark = _UNSET
     for n in unique(root.iter(NODE)):
         if not shown(n) or "RadioButton" in n.get("class", NO_CLASS):
             continue
@@ -252,7 +284,7 @@ def switch_row_data(root, width, height, screenshot=None):
                 if shot is _UNSET:
                     # 纯构造不给取图函数时按「没有这一支」处理；给了就照旧取一次（真机截图不会是 None）
                     shot = screenshot() if screenshot is not None else _NO_SHOT
-                if shot is _NO_SHOT:
+                if isinstance(shot, _ShotMark):
                     continue
                 # UI 坐标与截图可能来自不同分辨率/旋转状态。不能越界取样，也不能把未知状态当关。
                 on = _self_drawn_on(shot, width, height, (l, t, r, b))
@@ -276,13 +308,17 @@ def switch_row_data(root, width, height, screenshot=None):
     return dedupe(out)
 
 
-def switch_rows(root, width, height, screenshot=None):
+def switch_rows(
+    root: Element, width: int, height: int, screenshot: ScreenshotFn | None = None
+) -> list[SwitchRow]:
     """[(标题, checked, 开关本体中心, 标题落点)]；`Screen.switch_rows()` 的返回形状。"""
     return [(title, on, ((l + r) // 2, (t + b) // 2), hit)
             for title, on, (l, t, r, b), hit, _ in switch_row_data(root, width, height, screenshot)]
 
 
-def rows_from_tree(root, width, height, screenshot=None):
+def rows_from_tree(
+    root: Element, width: int, height: int, screenshot: ScreenshotFn | None = None
+) -> tuple[Row, ...]:
     rows = []
     for title, on, (l, t, r, b), _, ctrl in switch_row_data(root, width, height, screenshot):
         rows.append(Row(title=title, bounds=(l, t, r, b), checked=on,
@@ -291,8 +327,16 @@ def rows_from_tree(root, width, height, screenshot=None):
     return tuple(rows)
 
 
-def snapshot_from_tree(root, width, height, focus, systemui_text=False, *,
-                       with_rows=True, screenshot=None):
+def snapshot_from_tree(
+    root: Element,
+    width: int,
+    height: int,
+    focus: str,
+    systemui_text: bool = False,
+    *,
+    with_rows: bool = True,
+    screenshot: ScreenshotFn | None = None,
+) -> ScreenSnapshot:
     """把一份页面树装配成快照：不读屏、不点击。
 
     `Screen.snapshot()` 与用例里的 `ET.fromstring(dump)` 都走它，装配只此一处。
@@ -315,7 +359,9 @@ def snapshot_from_tree(root, width, height, focus, systemui_text=False, *,
 
 # ---------- 通知清单：dumpsys notification 的解析与读取 ----------
 
-def parse_notification_dump(text):
+def parse_notification_dump(
+    text: str,
+) -> tuple[RawChannelMap, dict[str, bool], set[tuple[str, str]], set[tuple[str, str]]]:
     """dumpsys notification --noredact 的原文 → (channels, app_off, locked, foreground)。
 
     只取机主空间（user 0）。双开、分身、隐私空间、安全文件夹的同名应用 UID 不同（#95），
@@ -361,9 +407,9 @@ def parse_notification_dump(text):
     return channels, app_off, locked, foreground
 
 
-def read_channel_list(reader):
+def read_channel_list(reader: Reader) -> ChannelList:
     """一次 dumpsys notification --noredact 读出整份通知清单。"""
-    text = reader.shell("dumpsys notification --noredact", timeout=60).output
+    text: str = reader.shell("dumpsys notification --noredact", timeout=60).output
     channels, app_off, locked, foreground = parse_notification_dump(text)
     return ChannelList(channels={key: ChannelEntry(*value) for key, value in channels.items()},
                        app_off=app_off, locked=frozenset(locked), foreground=frozenset(foreground))
