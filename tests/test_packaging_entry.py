@@ -230,14 +230,15 @@ class SmokeStartupLineTests(unittest.TestCase):
 class WindowsEngineGuardTests(unittest.TestCase):
     """#1495：Windows 请求 edgechromium 被 pywebview 静默降级到 mshtml 时，启动即报错，不显示空窗口。"""
 
-    def test_detect_windows_renderer_reads_guilib_initialize_and_falls_back_to_module_attr(self):
+    def test_detect_windows_renderer_reads_top_level_initialize_and_falls_back_to_module_attr(self):
+        # 真实 pywebview 在起窗前 webview.guilib 为 None，初始化入口是顶层 webview.initialize
         init = Mock(return_value=types.SimpleNamespace(renderer="mshtml"))
-        with_guilib = types.SimpleNamespace(guilib=types.SimpleNamespace(initialize=init))
-        self.assertEqual(launch.detect_windows_renderer(with_guilib), "mshtml")
+        real_shape = types.SimpleNamespace(initialize=init, guilib=None)
+        self.assertEqual(launch.detect_windows_renderer(real_shape), "mshtml")
         init.assert_called_once_with("edgechromium")
 
-        without_guilib = types.SimpleNamespace(renderer="edgechromium")
-        self.assertEqual(launch.detect_windows_renderer(without_guilib), "edgechromium")
+        without_initialize = types.SimpleNamespace(renderer="edgechromium")
+        self.assertEqual(launch.detect_windows_renderer(without_initialize), "edgechromium")
 
     def test_mshtml_fallback_routes_to_startup_failed_without_starting_window(self):
         reported = []

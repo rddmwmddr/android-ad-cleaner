@@ -105,12 +105,13 @@ def detect_windows_renderer(webview_mod):
     """在显示窗口前初始化 pywebview 后端并读取实际选中的渲染引擎（#1495）。
 
     pywebview 的 `winforms.py` 在 `_is_chromium()` 为假时不抛异常，而是静默落到
-    `renderer = 'mshtml'`；`guilib.initialize()` 带幂等守卫，先调一次即可在建窗前拿到结论。
-    测试里的轻量替身没有 `guilib` 时退读 `webview_mod.renderer`。
+    `renderer = 'mshtml'`；顶层暴露的 `webview.initialize()`（`webview.guilib` 在起窗前是
+    `None`）带幂等守卫，先调一次即可在建窗前拿到结论。轻量测试替身没有 `initialize` 时退读
+    `webview_mod.renderer`。
     """
-    guilib_mod = getattr(webview_mod, "guilib", None)
-    if guilib_mod is not None and callable(getattr(guilib_mod, "initialize", None)):
-        backend = guilib_mod.initialize(WINDOWS_GUI)
+    init = getattr(webview_mod, "initialize", None)
+    if callable(init):
+        backend = init(WINDOWS_GUI)
         return getattr(backend, "renderer", None)
     return getattr(webview_mod, "renderer", None)
 
@@ -187,7 +188,7 @@ def main(probe_renderer=None):
             webview.start(gui=WINDOWS_GUI, **options)
             if fallback:
                 raise fallback[0]
-        except Exception as e:      # 启动失败：缺 WebView2、引擎降级、MOTW 拦、dll 被判成远程来源、其他（#228、#597、#1495）
+        except Exception as e:      # 启动失败：引擎降级（#1495），以及沿用 #228、#597 的缺运行时、MOTW 与远程来源归因
             if smoke:
                 print(f"startup: {app.winpreflight.describe(app.BASE, error=e)}", flush=True)
                 raise
