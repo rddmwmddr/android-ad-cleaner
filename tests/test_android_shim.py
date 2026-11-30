@@ -13,14 +13,14 @@ import time
 import types
 import unittest
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "android" / "app" / "src" / "main" / "python"))
 
-from aac_android import adb, bridge, inproc, main, screen, u2  # noqa: E402
+from aac_android import adb, bridge, inproc, main, screen, u2, updates  # noqa: E402
 
 
 class FakeBridge:
@@ -2527,6 +2527,51 @@ class InstallTest(unittest.TestCase):
         self.assertIsNot(sys.modules["uiautomator2"], before.get("uiautomator2"))
         _restore_modules(before)
         self.assertEqual(_snapshot_modules(INSTALLED), before)
+
+
+class _JavaStringBox:
+    """模拟 Chaquopy 返回的 Java String 包装对象：自身不是 Python str，靠 `str()` 取 JSON 文本。"""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __str__(self):
+        return self.payload
+
+
+class _FakeUpdateNative:
+    def __init__(self, reply):
+        self.reply = reply
+        self.calls = []
+
+    def installUpdate(self, apk_path, version):
+        self.calls.append((apk_path, version))
+        return self.reply
+
+
+class AndroidInstallerTest(unittest.TestCase):
+    """手机版 APK 安装入口：把路径转成字符串交给原生桥，按返回的 JSON 报成败（#1514）。"""
+
+    def test_install_passes_string_path_and_returns_default_confirmation_message(self):
+        native = _FakeUpdateNative(_JavaStringBox('{"error": ""}'))
+        installer = updates.AndroidInstaller(native)
+        self.assertIs(installer.native, native)
+        out = installer.install(PurePosixPath("/data/user/0/pkg/cache/update.apk"), "0.4.6")
+        self.assertEqual(native.calls, [("/data/user/0/pkg/cache/update.apk", "0.4.6")])
+        self.assertIs(type(native.calls[0][0]), str)
+        self.assertEqual(out, {"exit": False, "message": "请在系统界面确认安装"})
+        self.assertIs(out["exit"], False)
+
+    def test_install_preserves_explicit_message_from_native_bridge(self):
+        native = _FakeUpdateNative('{"message": "已拉起系统安装界面"}')
+        out = updates.AndroidInstaller(native).install("/tmp/a.apk", "0.4.6")
+        self.assertEqual(out, {"exit": False, "message": "已拉起系统安装界面"})
+
+    def test_install_raises_runtime_error_with_exact_native_error_text(self):
+        native = _FakeUpdateNative('{"error": "安装包签名校验未通过"}')
+        with self.assertRaises(RuntimeError) as caught:
+            updates.AndroidInstaller(native).install("/tmp/a.apk", "0.4.6")
+        self.assertEqual(str(caught.exception), "安装包签名校验未通过")
 
 
 if __name__ == "__main__":

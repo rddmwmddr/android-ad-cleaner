@@ -322,11 +322,15 @@ class Proc:
     kill = terminate
 
 
+_set_async_exc = ctypes.pythonapi.PyThreadState_SetAsyncExc
+_set_async_exc.argtypes = (ctypes.c_ulong, ctypes.py_object)
+_set_async_exc.restype = ctypes.c_int
+
+
 def interrupt(thread):
     """让线程在下一条字节码上抛 KeyboardInterrupt（脚本里会落进 _exec 的收容，返回 -15）。"""
     if thread.is_alive():
-        ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread.ident),
-                                                   ctypes.py_object(KeyboardInterrupt))
+        _set_async_exc(thread.ident, KeyboardInterrupt)
 
 
 class Runner:

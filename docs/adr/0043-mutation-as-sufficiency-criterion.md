@@ -12,7 +12,7 @@
 
 ### 判据从「有测试跑过」换成「改动行产生的 mutant 全部被杀死」
 
-mutmut 3.8 对代码做小改动（mutant）再跑测试：测试仍然全绿的那一处改动就是存活。判据落在改动面而不是整个仓库——PR 上 `python devtools/mutation.py --since <base>` 只跑 `git diff --name-only` 里落进映射表（`devtools/mutation_scope.py`，40 个模块）的那些，行级筛选交给 mutmut 自己的内容哈希 + span 缓存（实测单行 0.75 s，单模块冷缓存 8.1 s）。
+mutmut 3.8 对代码做小改动（mutant）再跑测试：测试仍然全绿的那一处改动就是存活。判据落在改动面而不是整个仓库——PR 上 `python devtools/mutation.py --since <base>` 只跑 `git diff --name-only` 里落进映射表（`devtools/mutation_scope.py`，完整名单见 Consequences）的那些，行级筛选交给 mutmut 自己的内容哈希 + span 缓存（实测单行 0.75 s，单模块冷缓存 8.1 s）。
 
 门槛是 100%，不设比例：允许比例会立刻出现卡阈值的写法。存活之外，`no_tests`（没有测试碰到这处变异）、`suspicious`、`segfault` 同样返红。映射表把测试范围收窄到「执行过该模块的那些文件」，因为它决定尺子的宽度——窄了会把没被选中的测试能杀死的 mutant 报成存活，所以 `mutation_scope` 除 `reader` 外每一行由 coverage 的 `dynamic_context` 矩阵量出来，不按 import 反推（`reader` 那行只为让 mutmut 有得收集，见 Consequences）。
 
@@ -20,7 +20,7 @@ mutmut 3.8 对代码做小改动（mutant）再跑测试：测试仍然全绿的
 
 - **覆盖率回答「新增代码有没有被执行到」**：`coverage` job 合并 Linux 与 Windows 两份数据，只出数字、不设阈值（既有决定，本 ADR 不改）。没被执行到的代码生不出可杀的 mutant。
 - **mutation 回答「执行到的代码有没有断言守得住」**：在映射表内的模块上，「新代码完全没测」也会以 `no_tests` 返红；跑过但断言抓不住差异的空覆盖，只有这一层看得见。
-- 两层都看不见的地方是映射表本身：表外 `tool/` 与 `gui/` 模块的改动逐条报出来但不判。`gui/` 的六份实体模块（`tasks` / `adb` / `dispatcher` / `reporter` / `updates` / `update_install`）从 #1429 起已全部进表，手机版替换层的第一段五份（`view` / `adb` / `screen` / `inproc` / `u2`）从 #1430 起也已进表，表内这些与 `tool/` 同一口径；界壳文件、harmony 三份与手机版替换层的 `main` / `bridge` / `updates`（第二段，见下）还没有这一层。
+- 两层都看不见的地方是映射表本身：表外 `tool/` 与 `gui/` 模块的改动逐条报出来但不判。`gui/` 的六份实体模块（`tasks` / `adb` / `dispatcher` / `reporter` / `updates` / `update_install`）从 #1429 起已全部进表，手机版替换层的六份（第一段 `view` / `adb` / `screen` / `inproc` / `u2` 与第二段 `updates`）从 #1430 / #1514 起也已进表，表内这些与 `tool/` 同一口径；界壳文件、harmony 三份与手机版替换层的 `main` / `bridge`（第二段已知缺口，见下）还没有这一层。
 
 两层不能互相替代：覆盖率数字证不了断言的质量；mutation 只在能生成 mutant、且在映射表内的行上说话。这也是为什么本 ADR 不把「有测试跑过」换成「变异分数达标」——分数可以靠比例调到通过，而这里要的是一个二值结论。
 
@@ -39,7 +39,7 @@ mutmut 3.8 对代码做小改动（mutant）再跑测试：测试仍然全绿的
 
 - `tool/` 与进表的 `gui/` 里落在映射表内的代码改动，由新规则 `dev.tests.mutation-kills-changed-lines`（`check = "ci:mutation"`）判定；
 - `recipes/` 的数据改动没有 mutant 可跑，mutation 那一层对它完全看不见，仍由原规则人工判；
-- `gui/` 的界壳文件（`app` / `launch` / `shots`）、harmony 三份、手机版替换层的 `main` / `bridge` / `updates`（#1430 第二段）以及 `gui/` 其余非实体模块（`winpreflight` / `startup` / `toolpath` 等）在各自纳入 mutation 之前，也仍走原规则。
+- `gui/` 的界壳文件（`app` / `launch` / `shots`）、harmony 三份、手机版替换层的 `main` / `bridge`（#1430 第二段已知缺口）以及 `gui/` 其余非实体模块（`winpreflight` / `startup` / `toolpath` 等）在各自纳入 mutation 之前，也仍走原规则。
 
 原规则的 id 与锚点不动，因为它被 `doc.issue.close-on-evidence` 等处按 id 引用；改的是适用范围与到期条件。它仍是 `manual`：数据侧没有等价的机器判据，这条债不是靠把它标成 `dead` 消掉的。
 
@@ -70,11 +70,11 @@ mutmut 3.8 对代码做小改动（mutant）再跑测试：测试仍然全绿的
 |---|---|---|---|---|
 | `main` | 326 | 24 | 216 | 不纳入，表外已知缺口 |
 | `bridge` | 352 | 79 | 169 | 不纳入，表外已知缺口 |
-| `updates` | 27 | 0 | 27 | 过判据，纳入（待实现） |
+| `updates` | 27 | 0 | 27 | 过判据，已纳入（#1514 清零） |
 
 - `main` 不纳入：216 个无测试全部落在 `boot`(139) / `call`(42) / `selftest`(21) / `_Native`(14) 这些装配与界壳段，修它们要造 `Api` / `app` / `java` 的全套替身，属于新建 harness，不是「补一条断言」；24 个存活在已测的 `in_front` / `Session` / `visible` 上，可以补断言，但被装配段挡住整份。
 - `bridge` 不纳入：169 个无测试主要在 `AdbBridge`(146)——电脑调试路（`AAC_BRIDGE_ADB`），用户永不经过，修它要 patch 模块级捕获的 `_run` / `_popen` 并锁调用序列；另有 1 个超时。79 个存活在 `ShizukuBridge.exec` / `_await` / `_slow` / `_get` / `_launcher`，同样达不到「只补断言」。
-- `updates` 过判据：`AndroidInstaller.install` 只包一层 `native.installUpdate`，用现有 `native` 替身（返回 JSON）即可补断言，不需要新 harness、也不需要锁 mock 调用序列；但断言只能到输出与错误文案这一层，收益有限。本票只决定纳入、不实现——补用例与进映射表留给后续实现票。
+- `updates` 过判据并已纳入（#1514）：`AndroidInstaller.install` 只包一层 `native.installUpdate`，在 `tests/test_android_shim.py` 用 `native` 替身补齐路径转串、返回值转串、默认与显式消息、错误抛出四组断言后，27 个 mutant 冷跑全部杀死（存活 0、无测试 0、pragma 0），映射行由 `dynamic_context` 覆盖矩阵量出为 `("tests/test_android_shim.py",)`。
 
 ### devtools（#1444）
 
@@ -219,10 +219,10 @@ pragma 全部写明「语义等价」或「不可达」，理由随源码行。�
 
 ## Consequences
 
-- **判据只在映射表内说话**：表当前是 73 个模块（mypy 严格档的 12 个加 `catalog/schema.py`，加 `gui/` 的六份实体模块 `tasks.py` / `adb.py` / `dispatcher.py` / `reporter.py` / `updates.py` / `update_install.py`，加手机版替换层第一段的 `view.py` / `adb.py` / `screen.py` / `inproc.py` / `u2.py`，加 `devtools/` 的 16 份 `gh` / `claim` / `stale` / `followup` / `triage_audit` / `release_assets` / `release_meta` / `commits` / `check_dco` / `check_conventional` / `check_comment_tickets` / `check_ticket_ref` / `glob_scan` / `test_anchors` / `unittest_summary` / `script_surface`，加 `tool/` 其余模块的 `channel_decide.py` / `channel_arrive.py` / `channel_batch.py` / `channel_toggle.py` / `ui_hidden.py` / `screen_snapshot.py` / `phone/session.py` / `phone/navigator.py` / `phone/dismisser.py` / `phone/launcher.py` / `phone/screen.py` / `adapt.py` / `explore.py` / `recipe_audit.py` / `verify_ledger.py` / `adb_link.py` / `huawei_channels.py` / `fast.py` / `wait.py` / `captures.py` / `entries.py` / `vocab.py` / `phone/settings_search.py` / `phone/connection.py` / `ui_session.py` / `catalog/loader.py` / `catalog/interpreter.py` / `catalog/launch.py` / `stdio.py` / `troubleshooting.py` / `backups.py` / `recipe_runtime.py` / `recipe_loader.py`），表外的改动只看得见、不判。这是刻意的收窄：每一行都要用覆盖矩阵量出来，收全仓会让「尺子有多宽」变成不可复核的东西。
+- **判据只在映射表内说话**：表当前是 74 个模块（mypy 严格档的 12 个加 `catalog/schema.py`，加 `gui/` 的六份实体模块 `tasks.py` / `adb.py` / `dispatcher.py` / `reporter.py` / `updates.py` / `update_install.py`，加手机版替换层的 `view.py` / `adb.py` / `screen.py` / `inproc.py` / `u2.py` / `updates.py`，加 `devtools/` 的 16 份 `gh` / `claim` / `stale` / `followup` / `triage_audit` / `release_assets` / `release_meta` / `commits` / `check_dco` / `check_conventional` / `check_comment_tickets` / `check_ticket_ref` / `glob_scan` / `test_anchors` / `unittest_summary` / `script_surface`，加 `tool/` 其余模块的 `channel_decide.py` / `channel_arrive.py` / `channel_batch.py` / `channel_toggle.py` / `ui_hidden.py` / `screen_snapshot.py` / `phone/session.py` / `phone/navigator.py` / `phone/dismisser.py` / `phone/launcher.py` / `phone/screen.py` / `adapt.py` / `explore.py` / `recipe_audit.py` / `verify_ledger.py` / `adb_link.py` / `huawei_channels.py` / `fast.py` / `wait.py` / `captures.py` / `entries.py` / `vocab.py` / `phone/settings_search.py` / `phone/connection.py` / `ui_session.py` / `catalog/loader.py` / `catalog/interpreter.py` / `catalog/launch.py` / `stdio.py` / `troubleshooting.py` / `backups.py` / `recipe_runtime.py` / `recipe_loader.py`），表外的改动只看得见、不判。这是刻意的收窄：每一行都要用覆盖矩阵量出来，收全仓会让「尺子有多宽」变成不可复核的东西。
 - **只改测试的 PR 也跑受影响模块（#1531）**：删除检测的完整条件是「PR 改到该模块，或 PR 改到的测试文件覆盖该模块」。`--since` 由 `MODULE_TESTS` 现建「测试文件 → 模块」反向索引（不落第二份清单、不加缓存层），把反查结果与模块路径改动取并集（模块路径在前、测试文件在后，去重保序），stderr 分别列出「改到的模块」与「由测试改动拉起的模块」；表外测试文件反查不到行，保持零成本，表外模块的「本次不判」提示不变。实测最坏是 `tests/test_job.py` 与 `tests/test_result_retry.py`，各拉起 11 个模块、3879 个 mutant：冷缓存 111.8 s、热缓存 11.7 s；113 份被映射的测试文件里 39 份只拉起 1 个模块，最坏也在一个 job（10 min）之内，因此按全量反查接线。这条判据以模块组的工作目录是冷的为前提：mutmut 只按源码哈希作废旧裁决，同一工作目录里改测试不会重跑 mutant（实测删掉 `tests/test_dco.py` 的 `ViolationsTest` 整类后热缓存重跑，56 个 mutant 仍全报杀死、5.7 s 只跑了统计阶段）。
 - **未清完的模块会挡住所有改它的 PR**：判据是「该模块存活 = 0」，存量存活没清完之前，改到它的 PR 会红。那是清理票要消掉的东西，不是误报。
 - **`reader.py` 没有可变异节点**：`Reader` 是 Protocol、方法体只有 `...`，保留一行映射只为让 mutmut 有得收集；它的 `no_tests` 是预期结论，靠代码里没人碰它来满足，不硬补测试。
 - **变异副本里跑不通的测试要摘掉**：副本只有 `src/`，起子进程、读 `android/` 源码、整仓扫文本的用例都会红，而红掉的用例会把碰过同一函数的 mutant 误判成杀死。整份文件跑不通的不进表；个别跑不通的按方法摘，整类都受影响的按类摘（`mutation_scope.UNUSABLE`）。
-- **待办**：仍在表外的是 `gui/` 的界壳文件（`app` / `launch` / `shots`）、harmony 三份（`harmony_engine` / `harmony_client` / `harmony_vocab`）、手机版替换层第二段（`main` / `bridge` / `updates`，实测与结论见上「手机版替换层（#1430）」：`main` / `bridge` 是表外已知缺口，`updates` 过判据待实现）、`gui/` 其余非实体模块（`winpreflight` / `startup` / `toolpath` 等），以及刻意不纳入的 `devtools/` 自指两份（`mutation.py` / `mutation_scope.py`）与生成器三份（`gen_adr_index` / `gen_brand_taps` / `gen_site_css`）。`tool/` 其余模块正按 #1445 分批纳入，当前进度与逐批实测数字以「tool/ 其余模块（#1445）」一节为准（`devtools/typecheck_recipes`、`tool/run`、`tool/chan_fast`、`tool/phone/toggler` 与 `tool/row` 已登记为表外已知缺口）；缺席是登记的，不是遗忘的，纳入之前，它们的行为变化仍由原规则人工守。
+- **待办**：仍在表外的是 `gui/` 的界壳文件（`app` / `launch` / `shots`）、harmony 三份（`harmony_engine` / `harmony_client` / `harmony_vocab`）、手机版替换层已知缺口两份（`main` / `bridge`，实测与结论见上「手机版替换层（#1430）」）、`gui/` 其余非实体模块（`winpreflight` / `startup` / `toolpath` 等），以及刻意不纳入的 `devtools/` 自指两份（`mutation.py` / `mutation_scope.py`）与生成器三份（`gen_adr_index` / `gen_brand_taps` / `gen_site_css`）。`tool/` 其余模块正按 #1445 分批纳入，当前进度与逐批实测数字以「tool/ 其余模块（#1445）」一节为准（`devtools/typecheck_recipes`、`tool/run`、`tool/chan_fast`、`tool/phone/toggler` 与 `tool/row` 已登记为表外已知缺口）；缺席是登记的，不是遗忘的，纳入之前，它们的行为变化仍由原规则人工守。
 - **不建台账、不设周期 job**：存量的终态是可验证的数字（存活 = 0），不是一份「已知存活」清单；增量由 PR 长期维持，没有负责人就不会荒废。
