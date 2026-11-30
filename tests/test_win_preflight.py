@@ -197,6 +197,28 @@ class StartupAdviceTests(unittest.TestCase):
         self.assertIn("解除锁定", text)
         self.assertNotIn("AndroidAdCleaner.exe.config", text)
 
+    def test_engine_fallback_points_at_webview2_even_when_registry_says_installed(self):
+        """#1495：pywebview 静默降级到 mshtml 时，即使注册表读到 installed/unknown 也给内核未启用提示并开官网。"""
+        from gui import app
+        for state in ("installed", "unknown"):
+            with self.subTest(state=state):
+                text, open_site = self.advice(state, error=app.EngineFallbackError("mshtml"))
+                self.assertIn("内核没有启用", text)
+                self.assertIn("旧版 IE 内核", text)
+                self.assertIn("Evergreen Bootstrapper", text)
+                self.assertIn("mshtml", text)
+                self.assertTrue(open_site)
+        missing_text, missing_open = self.advice("missing", error=app.EngineFallbackError("mshtml"))
+        self.assertIn("缺少微软 Edge WebView2 运行时", missing_text)
+        self.assertTrue(missing_open)
+
+    def test_motw_still_wins_over_engine_fallback_when_files_are_blocked(self):
+        """旧树也绿，守的是程序文件带 MOTW 时解锁指引仍优先于引擎降级分支不回退（#1495）。"""
+        from gui import app
+        text, open_site = self.advice("installed", blocked=("x",), error=app.EngineFallbackError("mshtml"))
+        self.assertIn("解除锁定", text)
+        self.assertFalse(open_site)
+
 
 class CopyNoteTests(unittest.TestCase):
     """#811：弹窗之前先替用户复制好；复制不进去时退回按 Ctrl+C。"""
