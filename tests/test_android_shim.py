@@ -13,7 +13,7 @@ import time
 import types
 import unittest
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest import mock
 
@@ -2556,7 +2556,7 @@ class AndroidInstallerTest(unittest.TestCase):
         native = _FakeUpdateNative(_JavaStringBox('{"error": ""}'))
         installer = updates.AndroidInstaller(native)
         self.assertIs(installer.native, native)
-        out = installer.install(Path("/data/user/0/pkg/cache/update.apk"), "0.4.6")
+        out = installer.install(PurePosixPath("/data/user/0/pkg/cache/update.apk"), "0.4.6")
         self.assertEqual(native.calls, [("/data/user/0/pkg/cache/update.apk", "0.4.6")])
         self.assertIs(type(native.calls[0][0]), str)
         self.assertEqual(out, {"exit": False, "message": "请在系统界面确认安装"})
