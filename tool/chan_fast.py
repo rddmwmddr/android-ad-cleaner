@@ -11,6 +11,7 @@
 """
 import hashlib, re, shlex, sys, time, os
 from dataclasses import dataclass
+from typing import cast
 from stdio import use_utf8_console
 
 use_utf8_console()
@@ -947,7 +948,7 @@ def run(a):
         planned = plan_queue(items, channel_list_of(d, app_off), want)
         todo = [row.item for row in planned if row.queued]
         for row in planned:
-            if row.queued:          # 要打开手机去拨
+            if row.outcome is None:     # 要打开手机去拨（与 row.queued 同义，让类型收窄到 Outcome）
                 continue
             show(row.outcome, row.label, want, row.pk)
             if failed(row.outcome, want):
@@ -965,10 +966,12 @@ def run(a):
                     d, app_off = parse(reader)
                     plan = pick_retry(retry, channel_list_of(d, app_off), want)
                     for row in plan.confirmed:      # 重扫发现其实已经改好了
+                        # `pick_retry()` 进 `confirmed` 的每一项都刚装上 `Outcome(CONFIRMED_LATER)`。
+                        confirmed_outcome = cast(Outcome, row.outcome)
                         failures -= 1
                         reached += 1
-                        changed += toggled(row.outcome)
-                        show(row.outcome, row.label, want, row.pk)
+                        changed += toggled(confirmed_outcome)
+                        show(confirmed_outcome, row.label, want, row.pk)
                     queue = [row.item for row in plan.queue]
                     if not queue:
                         break
@@ -1046,14 +1049,14 @@ def run(a):
     channels = channel_list_of(d, app_off)
     bad = 0
     for pk, cid, label in items:
-        row = recheck_row(channels, pk, cid, label, exemptions)
-        if row.still_open:
+        rechecked = recheck_row(channels, pk, cid, label, exemptions)
+        if rechecked.still_open:
             bad += 1
             if cmd == "off":
                 print(f"  仍开着：{label}（{pk}）")   # 后缀包名同失败行（#582）：同名渠道才分得清（#751）
         if cmd == "verify":
-            note = "，受保护，不参与营销关闭" if row.protected else ""
-            print(f"{row.state:4} {label}（{pk}{note}）")
+            note = "，受保护，不参与营销关闭" if rechecked.protected else ""
+            print(f"{rechecked.state:4} {label}（{pk}{note}）")
     print(f"营销渠道仍开着: {bad} 个")
     if cmd == "on":
         pending = sum(batch.state(channels, pk, cid) != "ON" for pk, cid, _ in items)

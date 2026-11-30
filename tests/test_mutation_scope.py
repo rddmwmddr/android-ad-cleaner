@@ -22,7 +22,7 @@ from devtools import mutation, mutation_scope  # noqa: E402
 
 
 def strict_modules():
-    """pyproject 里那十二条严格档模块的名字（不含 `tool/` 前缀）。"""
+    """pyproject 里那十七条严格档模块的名字（不含 `tool/` 前缀）。"""
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for override in data["tool"]["mypy"]["overrides"]:
         names = override.get("module", [])

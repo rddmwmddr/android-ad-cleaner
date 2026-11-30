@@ -12,6 +12,7 @@
 
 ### 内部
 
+- 五个渠道与快照纯逻辑模块补全类型注解并进 mypy 严格档，`geometry` 实测空转不登记（#1464）
 - gui 侧纳入变异判据：`tasks` / `adb` 存活清零并进映射表，副本的 `src` 改成两包镜像（#1429，ADR-0043）
 - `gui/dispatcher.py` 的存活清零并进映射表（#1429，ADR-0043）
 - gui 的 `reporter` / `updates` / `update_install` 存活清零并进变异映射表（#1429，ADR-0043）
