@@ -327,9 +327,9 @@ expires_if = "渠道页改由结构化接口而不是读屏文字定位时删。
 [[rule]]
 id = "dev.events.vocabulary"
 source = "docs/ARCHITECTURE.md#函数级细节"
-check = "test:test_events::EmitTests.test_the_vocabulary_is_still_the_same_six"
+check = "test:test_events::EmitTests.test_the_vocabulary_is_still_the_same_seven"
 status = "enforced"
-why = "客户端按中文文案判状态会随措辞改动而失败（ADR-0004）；六个 kind 是引擎与客户端之间唯一的契约面。"
+why = "客户端按中文文案判状态会随措辞改动而失败（ADR-0004、ADR-0027）；七个 kind 是引擎与客户端之间唯一的契约面。"
 expires_if = "引擎与客户端改走同一进程内的对象、不再有事件行时删。"
 
 [[rule]]

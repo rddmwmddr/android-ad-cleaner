@@ -378,6 +378,8 @@ def bind_toggler(phone, fast_mod):
         toggler.safe_mode, toggler.changed = phone.safe_mode, phone.changed
     else:
         toggler.lost_note, toggler.safe_mode, toggler.changed = phone.lost_note, False, []
+    if hasattr(fast_mod, "AuditLedger"):
+        toggler.audit = fast_mod.AuditLedger()
     return toggler
 
 

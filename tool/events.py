@@ -10,13 +10,13 @@ from typing import Any
 PREFIX = "#aac:event "
 PAYLOAD_PREFIX = "#aac:payload "
 
-KINDS = ("paused", "resumed", "locked", "ui_busy", "link_lost", "failed_steps")
+KINDS = ("paused", "resumed", "locked", "ui_busy", "link_lost", "failed_steps", "guard_audit")
 
 
 def emit(kind: str, **data: Any) -> None:
     """发一条事件。kind 拼错是编程错误，直接抛；没设 AAC_EVENTS 时什么都不做。
 
-    `data` 是这条事件的载荷（`failed_steps` 的段名列表），跟 kind 进同一行 JSON。
+    `data` 是这条事件的载荷（`failed_steps` 的段名列表、`guard_audit` 的守护复查结局），跟 kind 进同一行 JSON。
     没有载荷时那一行与只有 kind 时逐字相同（ADR-0004 的增补段）。
     """
     if kind not in KINDS:

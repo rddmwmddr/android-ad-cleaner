@@ -8,7 +8,8 @@
   fast.py -s SERIAL off [保留词,…]      当前列表里开着的开关全关（保留词命中的不动），一路翻到底
   fast.py -s SERIAL scan                 只读：翻到底列出所有开关
   fast.py -s SERIAL only 词,词…         只关标题含这些词的开关
-  fast.py -s SERIAL run 机型脚本.py         跑一个品牌机型脚本
+  fast.py -s SERIAL run 机型脚本.toml       跑一个品牌机型脚本
+  fast.py -s SERIAL audit 机型脚本.toml     守护复查：按机型脚本只读回读，不点任何开关
 在脚本里：from fast import Phone
 """
 import tomllib
@@ -94,6 +95,8 @@ from phone.toggler import match_key as match_key, match_rank as match_rank
 from phone.toggler import greyed_titles as greyed_titles, plan_switches as plan_switches
 from phone.toggler import pick_retry_rows as pick_retry_rows, pick_title_rows as pick_title_rows
 from phone.toggler import readback as readback, still_greyed as still_greyed, still_open as still_open
+from phone.toggler import AuditLedger as AuditLedger, AuditPage as AuditPage
+from phone.toggler import audit_session as audit_session, run_audit
 from phone.toggler import Toggler
 # 拨动的常量与纯函数已随 `off()` 搬进 tool/phone/toggler.py（#1040），这里显式 re-export：
 # `from fast import plan_switches`、`fast.SwitchPlan` 与 `tests/test_switch_plan.py` 一行都不用改。
@@ -548,6 +551,10 @@ def execute(p, cmd, rest):
     elif cmd == "only":
         t = time.time(); n = p.off(only=rest[0].split(","))
         print(f"关了 {n} 个，{time.time()-t:.1f} 秒")
+    elif cmd == "audit":
+        code = run_audit(p, rest, run_recipe=recipe_loader.run)
+        if code:
+            sys.exit(code)
     elif cmd == "run":
         p.safe_mode = p.safe_mode or "--ref" in rest    # 参考脚本：off() 不做整页全关，由 run.py 传下来
         rest = [x for x in rest if x != "--ref"]
