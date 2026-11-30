@@ -656,6 +656,7 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
     "android/app/src/main/python/aac_android/screen.py": ("tests/test_android_shim.py",),
     "android/app/src/main/python/aac_android/inproc.py": ("tests/test_android_shim.py",),
     "android/app/src/main/python/aac_android/u2.py": ("tests/test_android_shim.py",),
+    "android/app/src/main/python/aac_android/updates.py": ("tests/test_android_shim.py",),
     # devtools（#1515）：`check_ticket_ref` 单模块单测试文件。`WorkflowTest` 读
     # `.github/workflows/ticket-checks.yml`，副本里没有根级 `.github/`，按类摘掉（见 `UNUSABLE`）。
     "devtools/check_ticket_ref.py": ("tests/test_ticket_ref.py",),
