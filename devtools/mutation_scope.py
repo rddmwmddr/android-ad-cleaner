@@ -76,6 +76,7 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_xiaomi_24129pn74c_recipe.py", "tests/test_xiaomi_2505apx7bc_recipe.py",
         "tests/test_xiaomi_25060rk16c_recipe.py", "tests/test_xiaomi_ads_recipe.py",
         "tests/test_xiaomi_store_recipe.py", "tests/test_xiaomi_theme_recipe.py",
+        "tests/test_guard_audit.py",
     ),
     # catalog 解释与启动（#1542），同样由覆盖矩阵量出：解释器的每个 op 处理函数都被执行过它的
     # 脚本用例逐条碰到；`tests/recipe_case.py` 也在这里出现，按同一手法换成继承它的子类文件
@@ -104,6 +105,7 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_xiaomi_24129pn74c_recipe.py", "tests/test_xiaomi_2505apx7bc_recipe.py",
         "tests/test_xiaomi_25060rk16c_recipe.py", "tests/test_xiaomi_ads_recipe.py",
         "tests/test_xiaomi_store_recipe.py", "tests/test_xiaomi_theme_recipe.py",
+        "tests/test_guard_audit.py",
     ),
     "tool/catalog/launch.py": (
         "tests/test_adapt_cli.py", "tests/test_catalog.py", "tests/test_entries.py",
@@ -176,7 +178,8 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_tap_notice_regressions.py", "tests/test_ui_session.py",
         "tests/test_vivo_2417_browser_entry.py", "tests/test_vivo_2547da_android17_recipe.py",
         "tests/test_vivo_v2417a_recipe.py", "tests/test_xiaomi_24129pn74c_recipe.py",
-        "tests/test_xiaomi_2505apx7bc_recipe.py", "tests/test_xiaomi_25060rk16c_recipe.py"
+        "tests/test_xiaomi_2505apx7bc_recipe.py", "tests/test_xiaomi_25060rk16c_recipe.py",
+        "tests/test_guard_audit.py",
     ),
     "tool/wait.py": (
         "tests/test_adapt_cli.py", "tests/test_adb_link.py", "tests/test_channel_arrive.py",
@@ -296,7 +299,7 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_honor_wkl_recipe.py", "tests/test_huawei_channels.py",
         "tests/test_oppo_pmx110_recipe.py", "tests/test_phone_launcher.py", "tests/test_phone_toggler.py",
         "tests/test_regressions.py", "tests/test_vivo_v2303a_recipe.py",
-        "tests/test_vivo_v2417a_recipe.py",
+        "tests/test_vivo_v2417a_recipe.py", "tests/test_guard_audit.py",
     ),
     "tool/recipe_meta.py": (
         "tests/test_entries.py", "tests/test_catalog.py", "tests/test_recipe_variants.py",
@@ -364,7 +367,8 @@ MODULE_TESTS: dict[str, tuple[str, ...]] = {
         "tests/test_vivo_v2545a_recipe.py", "tests/test_vivo_v2547a_recipe.py",
         "tests/test_xiaomi_24129pn74c_recipe.py", "tests/test_xiaomi_2505apx7bc_recipe.py",
         "tests/test_xiaomi_25060rk16c_recipe.py", "tests/test_xiaomi_ads_recipe.py",
-        "tests/test_xiaomi_store_recipe.py", "tests/test_xiaomi_theme_recipe.py"
+        "tests/test_xiaomi_store_recipe.py", "tests/test_xiaomi_theme_recipe.py",
+        "tests/test_guard_audit.py",
     ),
     # 唯一装载入口（#1543）：矩阵里 49 个测试文件执行过它。同样换掉 `tests/recipe_case.py`，
     # 十二个子类全收起（`test_oppo_plg110_recipe` 在矩阵里没有、由子类替换补上，行不比矩阵窄）。

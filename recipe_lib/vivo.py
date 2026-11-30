@@ -54,6 +54,14 @@ def off_unnamed(p, rt, page):
     灰的行不点（沿用 #333 的做法）；点完读不到开关（被确认框挡住）不算关掉（沿用 #486 的教训：读空不等于成功）。
     安全模式下不点：无标题的行不在脚本点名的范围内（沿用 #909 的做法）。"""
     from row import disabled_at
+    if rt.audit_mode is True:
+        rt.skip_in_safe_mode()
+        root = p.tree()
+        unnamed = [(on, xy) for title, on, xy in p.switches(root) if not title]
+        for i, (on, xy) in enumerate(unnamed, 1):
+            is_grey = disabled_at(root, xy) if on else False
+            rt.audit_switch(page, f"无标题开关 {i}", reverted=on and not is_grey, greyed=on and is_grey)
+        return 0
     if p.safe_mode:
         print(f"  · {page}：安全模式不做整页全关，无标题开关未改动", flush=True)
         return 0
@@ -348,6 +356,9 @@ def off_one(p, rt, keyword, page):
 
     （旧注释说的「标题随状态变化致引擎误报」已由引擎在标题产出处剥掉尾缀修复，沿用 #565；
     本页的独立回读保留——没有真机，不敢顺手改脚本行为。）"""
+    if rt.audit_mode is True:
+        rt.audit_off(only=[keyword], page=page, max_screens=1)
+        return None
     hits = [(t, c, xy) for t, c, xy in p.switches() if keyword in t]
     if not hits:
         print(f"  ✗ 没找到「{keyword}」开关"); return False
@@ -363,11 +374,11 @@ def off_one(p, rt, keyword, page):
     print(f"  ✗ 关不掉 {keyword}")
     return False
 
-def row_switch(p, rt, title):
+def row_switch(p, rt, title, root=None):
     """商店的开关标题在开关行外，只能按同一行的 Switch 节点配对；找不到返回 None。
 
     整行容器和真开关都会被算进来，取树里最后一个（内层真开关）。"""
-    root = p.tree()
+    root = root if root is not None else p.tree()
     rows = [bounds(n) for n in root.iter("node") if (n.get("text") or "").strip() == title]
     hit = None
     for n in root.iter("node"):
@@ -381,6 +392,17 @@ def switch_off(p, rt, title, page, tries=2):
     """`p.off()` 的开关标题取自同一行，商店这页标题在行外会配错，所以单独回读。
 
     关掉的项与 `p.off()` 一样记进 `p.changed`，并区分「本来就是关」和「这次关掉」。"""
+    if rt.audit_mode is True:
+        from row import disabled_at
+        root = p.tree()
+        state = row_switch(p, rt, title, root=root)
+        if state is None:
+            rt.audit_switch(page, title, missing=True)
+            return True
+        on, xy = state
+        is_grey = disabled_at(root, xy) if on else False
+        rt.audit_switch(page, title, reverted=on and not is_grey, greyed=on and is_grey)
+        return True
     for _ in range(tries):
         state = row_switch(p, rt, title)
         if state is None:
@@ -427,6 +449,9 @@ def store_personalization(p, rt):
     """两行标题会随状态变化；逐行点，处理确认框后用稳定标题回读。"""
     page = "商店·个性化推荐"
     names = ["个性化推荐", "个性化广告推荐"]
+    if rt.audit_mode is True:
+        rt.audit_off(only=names, page=page, max_screens=1)
+        return
     before = read_switches(p, rt)
     rt.require_switches(before, names, page)
     for name in names:
@@ -476,7 +501,7 @@ def dialog_open(p, rt):
     tx = {(n.get("text") or "").strip() for n in root.iter("node")}
     return "取消" in tx and not p.switches(root)
 
-def rows(p, rt):
+def rows(p, rt, root=None, native=None):
     """当前屏的开关行：[(真实标题, 是否开着, (x, y))]，一行一条。
 
     引擎自带的 p.switches() 有两个坑，在 V2547A 上都会踩到：
@@ -488,8 +513,8 @@ def rows(p, rt):
     2) 单选组（热点资讯页的悬浮/经典/卡片形态）也是 checkable+clickable，会被当成开关一起「关掉」。
        单选钮一律排除。
     """
-    root = p.tree()
-    p.switches(root)                        # 先让引擎把自绘开关标成 SelfDrawnSwitch，再自己扫
+    root = root if root is not None else p.tree()
+    (native or p.switches)(root)            # 先让引擎把自绘开关标成 SelfDrawnSwitch，再自己扫
     texts = []
     for n in root.iter("node"):
         s = (n.get("text") or n.get("content-desc") or "").strip()
@@ -544,6 +569,14 @@ def rows(p, rt):
 
 def off(p, rt, only=None, keep=(), page='', max_screens=30):
     """只关匹配的开关，每行点一次。引擎自带的 p.off 在 vivo 上会把同一行点两遍。"""
+    if rt.audit_mode is True:
+        return rt.audit_off(
+            keep=keep,
+            only=only,
+            page=page,
+            max_screens=max_screens,
+            switches=lambda root, raw: rows(p, rt, root=root, native=raw),
+        )
     done = 0
     tried = {}                                  # 标题 -> 点过几次，防止在同一行上反复空点
     for _ in range(2 if p.miss else 8):          # 页面刚打开还没画完
@@ -597,6 +630,8 @@ def close_named_vivo(p, rt, names, page, max_screens=1):
     # only 在引擎中是包含匹配；明确保留本页其余开关，回读再核对一次。
     p.off(only=names, keep=[name for name in before if name not in names],
           page=page, max_screens=max_screens)
+    if rt.audit_mode is True:
+        return
     p.top(max_screens)
     verify(p, rt, before, read_switches(p, rt, max_screens), names, page)
 

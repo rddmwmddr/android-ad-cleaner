@@ -180,8 +180,11 @@ def _close_all(op: Mapping, p: Any, rt: Any, g: dict[str, Any]) -> None:
     """UI 上的「全部关闭」按钮：单列一种动作，登记为 page-wide。
 
     安全模式下整页全关不点（只关点名的开关，沿用 ADR-0008 / #909）：出口就是 `rt.skip_in_safe_mode()`，
-    跳过原因只在那里定义，不在解释器里另抄一份。
+    跳过原因只在那里定义，不在解释器里另抄一份。守护复查（#823）改走只读 `p.off()` 扫当前列表。
     """
+    if rt.audit_mode is True:
+        p.off(page=op["page"])
+        return
     rt.skip_in_safe_mode()
     page = p
     page.tap(op.get("button", "全部关闭"), exact=True)
@@ -279,6 +282,9 @@ def _top(op: Mapping, p: Any, rt: Any, g: dict[str, Any]) -> None:
 
 
 def _code(op: Mapping, p: Any, rt: Any, g: dict[str, Any]) -> None:
+    if rt.audit_mode is True and op["name"] in ("assert_none_left", "protect"):
+        p.off(only=list(op["args"]) if "args" in op else None, page=p.screen.captures.step)
+        return
     g[op["name"]](p, rt, *[_arg(a, p, rt, g) for a in op.get("args", [])])
 
 
@@ -481,7 +487,11 @@ def _require_tap(op: Mapping, p: Any, rt: Any, g: dict[str, Any]) -> None:
 def _close_listed(op: Mapping, p: Any, rt: Any, g: dict[str, Any]) -> None:
     """读回这一页的开关 → 只留点名的、页上真有的行 → 整表关（#1265）。
 
-    与旧脚本逐字同形：`read_switches(page)` → 按候选名单过滤 → 空的按失败收尾 → `close_named`。"""
+    与旧脚本逐字同形：`read_switches(page)` → 按候选名单过滤 → 空的按失败收尾 → `close_named`。
+    守护复查（#823）直接走只读 `p.off()`，避免因页上暂无目标项而整段报错。"""
+    if rt.audit_mode is True:
+        p.off(only=list(op["names"]), page=op["page"])
+        return
     available = LIBRARY["read_switches"](p, rt, op["page"])
     names = [name for name in op["names"] if name in available]
     rt.require(names, op["miss_print"])

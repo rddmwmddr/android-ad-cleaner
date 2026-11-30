@@ -513,6 +513,9 @@ def hide_carousel(p, rt):
         before = read_switches(p, rt, activity, "推荐服务", max_screens=1)
         rt.require("推荐服务" in before, "未读到推荐服务总开关，未操作")
         choices = carousel_choices(p, rt, p.tree())
+        if rt.audit_mode is True:
+            rt.audit_switch("负一屏·推荐服务", "轮播推荐：不显示", reverted=not choices["不显示轮播推荐"][0])
+            return
         if not choices["不显示轮播推荐"][0]:
             l, t, r, b = choices["不显示轮播推荐"][1]
             rt.require(p.focus() == activity, "点击前页面变化，未操作")
@@ -556,6 +559,9 @@ def hide_carousel(p, rt):
 
         where = p.focus()
         selected, (l, t, r, b) = choices()[rt.constants['CAROUSEL_OFF']]
+        if rt.audit_mode is True:
+            rt.audit_switch("推荐服务", "轮播推荐：不显示", reverted=not selected)
+            return
         if not selected:
             rt.require(p.focus() == where, "读取后轮播页面变化，未点击")
             p.click((l + r) // 2, (t + b) // 2)
@@ -604,6 +610,10 @@ def off_exact(p, rt, names, activity, title):
     """只处理当前页精确匹配的开关，并在同一页面读回（PHK110 的 Android 15 变体）。"""
     if not page_activity(p, rt, activity, title):
         return False
+    if rt.audit_mode is True:
+        visible = {name for name, _, _ in p.switches()}
+        rt.audit_off(only=list(names), keep=sorted(visible - set(names)), page=title, max_screens=1)
+        return True
     switches = p.switches()
     visible = {name for name, _, _ in switches}
     wanted = set(names)
@@ -638,6 +648,14 @@ def off_exact(p, rt, names, activity, title):
 def close_titles(p, rt, wanted, max_rounds=8):
     """逐页只点标题完全等于 wanted 里某项的开关，点完回读。
     ColorOS 17 有「应用建议」是「应用建议小卡」子串的情况，p.off 的子串匹配会误伤，所以用精确标题。"""
+    if rt.audit_mode is True:
+        target_set = set(wanted)
+        rt.audit_off(
+            only=list(wanted),
+            max_screens=max_rounds,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return True
     remaining, failed = list(wanted), []
     for _ in range(max_rounds):
         cur = {t: (c, xy) for t, c, xy in p.switches()}
@@ -686,6 +704,10 @@ def read_on_page(p, rt, titles, package):
 def close_all_listed(p, rt, label):
     """当前列表里还有开着的就点「全部关闭」，再开一次菜单确认它变灰（沿用 #650）。"""
     state = menu_state(p, rt)
+    if rt.audit_mode is True:
+        p.back()
+        rt.audit_switch("广告跟踪", f"全部关闭（{label}）", reverted=not state.close_all_disabled)
+        return
     if state.close_all_disabled:
         p.back()
         print(f"  · 广告跟踪（{label}）：已全部关闭，未点击", flush=True)
@@ -705,6 +727,15 @@ def close_rows(p, rt, names, page):
     拿一批旧坐标连点会点到邻居——2026-11-02 实测就是这样误关了本该保留的「便捷服务」。
     所以每关一项都重新读一次坐标。
     """
+    if rt.audit_mode is True:
+        target_set = set(names)
+        rt.audit_off(
+            only=list(names),
+            page=page,
+            max_screens=1,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return 0
     done = []
     for _ in range(len(names) * 3 + 4):
         todo = [(t, xy) for t, on, xy in p.switches() if t in names and on]
@@ -719,6 +750,15 @@ def close_rows(p, rt, names, page):
 
 def off_exact_paged(p, rt, names, page, max_screens=16):
     """逐页传入当前可见的精确标题，不把“福利”之类子串扩展到未知服务。"""
+    if rt.audit_mode is True:
+        target_set = set(names)
+        rt.audit_off(
+            only=list(names),
+            page=page,
+            max_screens=max_screens,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return True
     wanted, seen, failed = set(names), set(), set()
     for _ in range(max_screens):
         root = p.tree()
@@ -747,6 +787,14 @@ def off_exact_paged(p, rt, names, page, max_screens=16):
 
 def off_exact_paged_optional(p, rt, names, page, max_screens=16):
     """逐页传入当前可见的精确标题，不把子串扩展到未知服务（用于需要翻多屏的页面）。"""
+    if rt.audit_mode is True:
+        target_set = set(names)
+        rt.audit_off(
+            page=page,
+            max_screens=max_screens,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return True
     wanted, seen, failed = set(names), set(), set()
     for _ in range(max_screens):
         root = p.tree()
@@ -776,6 +824,11 @@ def close_named_optional(p, rt, names, title, max_screens=12, dependent=(), reop
     """
     # 回读确认数由引擎经 rt 记录
     before = read_switches(p, rt, title, max_screens) if snapshot is None else snapshot
+    if rt.audit_mode is True:
+        audit_names = [name for name in names if name in before or name not in optional]
+        rt.audit_off(only=audit_names, keep=[name for name in before if name not in names],
+                     page=title, max_screens=max_screens)
+        return
     rt.require_switches(before, names, title, optional=optional)
     present = [name for name in names if name in before]
     absent = [name for name in names if name not in before]
@@ -804,6 +857,16 @@ def close_named_optional(p, rt, names, title, max_screens=12, dependent=(), reop
 def close_named_expect(p, rt, names, page, activity, title=None, max_screens=8, reopen=None, dependent=()):
     """精确核对标题再调用引擎；回读关闭状态，同时保留其他功能开关。"""
     # 回读确认数由引擎经 rt 记录
+    if rt.audit_mode is True:
+        wait_page(p, rt, activity, title)
+        target_set = set(names)
+        rt.audit_off(
+            only=list(names),
+            page=page,
+            max_screens=max_screens,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return
     before = read_switches(p, rt, activity, title, max_screens, expect=names)
     rt.require_switches(before, names, page)
     if any(before[name] for name in names):
@@ -822,6 +885,16 @@ def close_named_expect(p, rt, names, page, activity, title=None, max_screens=8, 
 def close_named_plain(p, rt, names, page, activity, title, max_screens=8, reopen=None, dependent=()):
     """精确核对标题再调用引擎；回读关闭状态，同时保留其他功能开关。"""
     # 回读确认数由引擎经 rt 记录
+    if rt.audit_mode is True:
+        wait_page(p, rt, activity, title)
+        target_set = set(names)
+        rt.audit_off(
+            only=list(names),
+            page=page,
+            max_screens=max_screens,
+            switches=lambda root, raw: [item for item in raw(root) if item[0] in target_set],
+        )
+        return
     before = read_switches(p, rt, activity, title, max_screens)
     rt.require_switches(before, names, page)
     if any(before[name] for name in names):
@@ -853,6 +926,9 @@ def close_group(p, rt, children, parent, page, max_screens=1):
 def close_all(p, rt, page, max_screens):
     """整页关掉所有开关（逐 App 的广告跟踪列表用），关完回读确认。"""
     # 回读确认数由引擎经 rt 记录
+    if rt.audit_mode is True:
+        rt.audit_off(page=page, max_screens=max_screens)
+        return
     p.top(max_screens)
     first = wait_switches(p, rt)
     rt.require(first, f"{page}：没读到开关，未操作")
@@ -872,6 +948,9 @@ def browser_home(p, rt):
     activity = "com.heytap.browser.settings.component.BrowserPreferenceActivity"
     if not tap_page(p, rt, "主页设置", activity, "主页设置"):
         return False
+    if rt.audit_mode is True:
+        rt.audit_switch("浏览器主页", "简洁", reverted=not bool(p.find("简洁", exact=True)))
+        return True
     if p.find("简洁", exact=True):
         print("  · 首页已为简洁，保持不变")
         return True

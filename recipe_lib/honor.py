@@ -188,6 +188,18 @@ def close_named_honor(p, rt, names, title, package, marker, max_screens=6, drawn
     p.switches = read
     try:
         p.top(max_screens)
+        if rt.audit_mode is True:
+            if names is not None:
+                wanted_audit = set(names)
+                rt.audit_off(
+                    only=sorted(wanted_audit),
+                    page=title,
+                    max_screens=max_screens,
+                    switches=lambda root, _raw: [item for item in read(root) if item[0] in wanted_audit],
+                )
+            else:
+                rt.audit_off(page=title, max_screens=max_screens, switches=lambda root, _raw: read(root))
+            return
         before = scan_switches(p, rt, max_screens)
         # OAID 的应用名称随安装列表变化，不把机主应用清单写入脚本。
         wanted = set(before) if names is None else set(names)
