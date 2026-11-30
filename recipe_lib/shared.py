@@ -394,6 +394,9 @@ def close_named(p, rt, *args, **kwargs):
     meizu_style = functools.partial(_meizu_close_named, p, rt)
     def basic_style(names, page, max_screens=1):
         # 回读确认数由引擎经 rt 记录
+        if rt.audit_mode is True:
+            rt.audit_off(only=list(names), page=page, max_screens=max_screens)
+            return
         p.top(max_screens)
         before = read_switches(p, rt, max_screens)
         rt.require_switches(before, names, page)
@@ -408,6 +411,9 @@ def close_named(p, rt, *args, **kwargs):
     def vanish_style(names, page, max_screens=1, snapshot=None):
         """关掉点名的开关，并核对其他开关未变。`snapshot` 是调用方已经读过的那一页，免得再翻一遍。"""
         # 回读确认数由引擎经 rt 记录
+        if rt.audit_mode is True:
+            rt.audit_off(only=list(names), page=page, max_screens=max_screens)
+            return
         if snapshot is None:
             p.top(max_screens)
             snapshot = read_switches(p, rt, max_screens)
@@ -433,6 +439,9 @@ def close_named(p, rt, *args, **kwargs):
         reopen：有的页点完开关会弹确认框、确认后退回上一级，回读前用这个回调重新进一次。
         gone：父开关一关就会从页面上消失的那几行，回读时不再要求它们还在。"""
         # 回读确认数由引擎经 rt 记录
+        if rt.audit_mode is True:
+            rt.audit_off(only=list(names), page=page, max_screens=max_screens)
+            return
         p.top(max_screens)
         first = wait_switches(p, rt)
         rt.require(first, f"{page}：页面里没读到开关，未操作")

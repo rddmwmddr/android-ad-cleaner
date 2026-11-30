@@ -877,7 +877,7 @@ class CallGraphTests(unittest.TestCase):
     """阶段之间不互相 import，整张图无环：环从方法之间挪到模块之间不算断掉（#1044）。"""
 
     STAGES = {"toggler", "launcher", "settings_search", "dismisser", "navigator"}
-    BASES = {"connection", "screen", "session"}
+    BASES = {"connection", "screen", "session", "errors"}
 
     def package_imports(self):
         """{模块: 它 import 的同包模块}，来自 `tool/phone/` 的源码。"""

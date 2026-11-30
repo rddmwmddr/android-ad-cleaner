@@ -66,6 +66,10 @@ def _meizu_goto(p, rt, text, activity, title, scrolls=0):
 def _meizu_close_named(p, rt, names, page, activity):
     """精确标题、逐项点击、识别关闭确认框并回读；有变化或不确定立即停止。"""
     rt.require(p.focus() == activity, f"{page}：页面不符")
+    if rt.audit_mode is True:
+        safe_switches(p, rt, activity)
+        rt.audit_off(only=list(names), page=page, max_screens=1)
+        return
     before_list = safe_switches(p, rt, activity)
     rt.require(all(sum(1 for t, _, _ in before_list if t == name) == 1 for name in names),
                  f"{page}：目标开关未全部唯一识别，未操作")

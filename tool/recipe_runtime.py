@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any
 
 import adb_link
+from phone import toggler
 from phone.errors import ScreenLocked
 
 # 每个段的结局用这四个词记一条（机型脚本的分段结果台账）
@@ -119,6 +120,7 @@ class Runtime:
         self.skipped_steps: list[str] = []
         self.halted_steps: list[str] = []
         self.halted = False
+        self.audit_notes: list[tuple[str, str]] = []
         self.namespace: dict | None = None
         self.counter = Counter(self)
         self._verified = 0
@@ -136,6 +138,11 @@ class Runtime:
         return self._verified
 
     @property
+    def audit_mode(self) -> bool:
+        """当前执行是否处于守护复查只读审计模式（#823）。"""
+        return toggler.AUDIT_MODE
+
+    @property
     def safe_mode(self) -> bool:
         """这次执行是不是安全模式（只关点名的开关）。实体仍归 `Phone` / 拨动会话，公开面冻结。"""
         return self.p.safe_mode
@@ -146,11 +153,49 @@ class Runtime:
 
     def confirm(self, count=1) -> None:
         """记「回读确认了几项」。脚本唯一的写入入口，参数是这一次确认的条数。"""
+        if self.audit_mode:
+            return
         if count:
             self._verified += int(count)
 
+    def audit_switch(
+        self,
+        page: str,
+        title: str,
+        *,
+        reverted: bool = False,
+        missing: bool = False,
+        greyed: bool = False,
+    ) -> None:
+        """行外配对、无标题或单选布局项的只读记账入口（#823）。"""
+        self.p.toggler.audit.record_switch(
+            page,
+            title,
+            reverted=reverted,
+            missing=missing,
+            greyed=greyed,
+        )
+
+    def audit_off(self, *, switches=None, **kwargs):
+        """家族库拨动助手的只读审计出口（#823）：不新增 `p.off` 词源节点，可选用 `(root, raw_switches)` 过滤本页行。"""
+        if switches is None:
+            return self.p.toggler.off(**kwargs)
+        screen = self.p.screen
+        had_override = "switches" in vars(screen)
+        saved = screen.switches
+        screen.switches = lambda root=None: switches(root, saved)
+        try:
+            return self.p.toggler.off(**kwargs)
+        finally:
+            if had_override:
+                screen.switches = saved
+            else:
+                del screen.switches
+
     def require(self, ok, reason) -> None:
         """必需入口断言：不成立就按这一段失败收场。"""
+        if self.audit_mode and "回读未确认" in str(reason):
+            return
         if not ok:
             raise RuntimeError(reason)
 
@@ -168,6 +213,8 @@ class Runtime:
         名单为空也算没识别到：整页开关那条路（页面上有哪行关哪行）一页空着同样是失败。
         成功时不建这段证据，也不重读页面，输出与加它之前逐字一致。
         """
+        if self.audit_mode:
+            return
         def found(name):
             if name in optional:
                 return True
@@ -272,6 +319,7 @@ class Runtime:
             # 中止之后不再碰手机：不读锁屏、不碰页面，只把这一条记成「未执行」。
             self.failed_steps.append(name)
             self.halted_steps.append(name)
+            self.audit_notes.append((name, "前一段中止了整批"))
             self.results.append((name, NOT_RUN))
             print(f"\n== {name}", flush=True)
             print("  · 未执行：前一段中止了整批", flush=True)
@@ -298,10 +346,13 @@ class Runtime:
             raise                       # 断线交还引擎：整轮停下，不逐段报
         except (skip_class, MissingPackage) as reason:
             self.skipped_steps.append(name)
+            if not isinstance(reason, MissingPackage):
+                self.audit_notes.append((name, str(reason)))
             state = SKIPPED
             print(f"  · 跳过：{reason}", flush=True)
         except Exception as error:
             self.failed_steps.append(name)
+            self.audit_notes.append((name, str(error)))
             state = FAILED
             p.screen.save_capture()     # 这一段的失败现场（沿用 #1126）；探路留下的那张不算失败
             if isinstance(error, ScreenLocked):
@@ -312,6 +363,7 @@ class Runtime:
                 print(f"  · {detail(p, self)}", flush=True)
         if outcome is False:
             state = FAILED              # 段体自己说没做成：只影响分段结果，与迁移前一致
+            self.audit_notes.append((name, "段落未完成"))
         self.results.append((name, state))
         print(f"  ({self.clock.monotonic() - started:.0f} 秒)", flush=True)
         return action

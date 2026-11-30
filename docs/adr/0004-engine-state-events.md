@@ -84,3 +84,7 @@
 `Job.failed_steps`，这一步结束时写进结果行的 `failed_steps`（`retry_plan()` 用它只重跑那几段，ADR-0026）。
 
 事件仍然不进日志、不进上报、不进 `tail`；`failed_steps` 也不改变这一步的结局——结局仍是退出码。
+
+## 增补：`guard_audit`，守护复查的四档结局载荷（#823）
+
+`KINDS` 扩为七个，新增 `guard_audit`（[ADR-0027](0027-guard-mode.md)）。审计模式下每页核对完发一条（携带 `page`、`pages` 与 `reverted` / `missing` / `greyed` / `unconfirmed` 四列），`fast.py audit` 整轮结束再发一条带 `summary=true` 的汇总行；客户端同样用 `events.parse_data()` 取整份字典，不解析中文输出。

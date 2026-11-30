@@ -267,6 +267,9 @@ def _xiaomi_read_switches(p, rt, max_screens):
 def _xiaomi_close_named(p, rt, names, page, max_screens=2):
     """只关闭点名的开关；操作前确认目标存在，操作后回读，并检查其他开关未被改动。
     开关标题可能附带整段说明，所以按关键词匹配，不做完整标题相等判断。"""
+    if rt.audit_mode is True:
+        rt.audit_off(only=list(names), page=page, max_screens=max_screens)
+        return
     p.top(max_screens)
     before = read_switches(p, rt, max_screens)
     targets = [title for title in before if any(name in title for name in names)]
@@ -319,6 +322,9 @@ def tap_tab(p, rt, name):
 # ---------- 策略 ----------
 def close_with_plain_tap(p, rt, names, page):
     """下载管理和浏览器会吞掉短按；普通 tap 后确认，并核对其他开关未变。"""
+    if rt.audit_mode is True:
+        rt.audit_off(only=list(names), page=page, max_screens=1)
+        return
     before = {title: on for title, on, _ in p.switches()}
     targets = [title for title in before if any(name in title for name in names)]
     rt.require_switches(before, names, page, contains=True)
@@ -504,6 +510,8 @@ def store_privacy_sub(p, rt):
 
 def store_mode_step(p, rt):
     """商店「模式切换 → 极简模式」（M154FF / 23049RAD8C）：新版商店没有这一项。"""
+    if rt.audit_mode is True:
+        return
     if maybe(p, rt, "模式切换"):
         p.tap("极简模式", exact=True, scrolls=0); p.confirm(); p.back()
 

@@ -4,15 +4,167 @@
 这里。动作与观测只经 `Screen`——确认框的认法也在基座（`Screen.confirm_target`），所以导航侧
 失败时那句残留提示直接问基座，不再回指拨动。
 """
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+import json
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import adb_link
+import events
 import wait
 from geometry import TAPPABLE_BAND
+from phone.errors import ScreenLocked
 from polarity import TRACK_WORDS, want_state
 from row import disabled_at
+
+# 守护复查的模块级只读开关（ADR-0027、#823）：置真时 `Toggler.off()` 走同一套 `plan_switches()`
+# 与页面循环，导航照常点击，开关本体一下都不点；40+ 份机型脚本一字不改。
+AUDIT_MODE = False
+AUDIT_EXPECT: Mapping[str, Sequence[str]] | Collection[str] | None = None
+AUDIT_RECIPE_SCOPE = False
+
+
+@contextmanager
+def audit_session(
+    expect: Mapping[str, Sequence[str]] | Collection[str] | None = None,
+    *,
+    recipe_scope: bool = False,
+):
+    """在作用域内开启守护复查审计模式，退出时无条件还原（含异常中断）。"""
+    global AUDIT_MODE, AUDIT_EXPECT, AUDIT_RECIPE_SCOPE
+    prev_mode, prev_expect, prev_scope = AUDIT_MODE, AUDIT_EXPECT, AUDIT_RECIPE_SCOPE
+    AUDIT_MODE, AUDIT_EXPECT, AUDIT_RECIPE_SCOPE = True, expect, recipe_scope
+    try:
+        yield
+    finally:
+        AUDIT_MODE, AUDIT_EXPECT, AUDIT_RECIPE_SCOPE = prev_mode, prev_expect, prev_scope
+
+
+@dataclass(frozen=True)
+class AuditPage:
+    """一页守护复查的四档结局：与 `off()` 默认路径返回的整数条数在类型上分开，
+    解释器的 `isinstance(done, int)` 不会把被改回条数误计进回读确认数。"""
+    page: str
+    pages: int
+    reverted: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    greyed: tuple[str, ...] = ()
+    unconfirmed: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "page": self.page,
+            "pages": self.pages,
+            "reverted": list(self.reverted),
+            "missing": list(self.missing),
+            "greyed": list(self.greyed),
+            "unconfirmed": list(self.unconfirmed),
+        }
+
+
+@dataclass
+class AuditLedger:
+    """一次守护复查的四档账本，与 `LostNote.missed` 分立（`missed` 是拨不动，这里是只读观测到的当前状态）。
+    前三档按 `(页面, 标题)` 记，未确认按 `(页面 / 段名, 原因)` 记；`pages` 按调用顺序留每页明细。"""
+    pages: list[AuditPage] = field(default_factory=list)
+    reverted: list[tuple[str, str]] = field(default_factory=list)
+    missing: list[tuple[str, str]] = field(default_factory=list)
+    greyed: list[tuple[str, str]] = field(default_factory=list)
+    unconfirmed: list[tuple[str, str]] = field(default_factory=list)
+    seen: set[tuple[str, str]] = field(default_factory=set)
+    visited_pages: set[str] = field(default_factory=set)
+    unconfirmed_steps: set[str] = field(default_factory=set)
+
+    def record(self, entry: AuditPage, *, step: str = "") -> None:
+        self.pages.append(entry)
+        if entry.page and not entry.unconfirmed:
+            self.visited_pages.add(entry.page)
+        if entry.unconfirmed and step:
+            self.unconfirmed_steps.add(step)
+        for title in entry.reverted:
+            if (entry.page, title) not in self.reverted:
+                self.reverted.append((entry.page, title))
+        for title in entry.missing:
+            if (entry.page, title) not in self.missing:
+                self.missing.append((entry.page, title))
+        for title in entry.greyed:
+            if (entry.page, title) not in self.greyed:
+                self.greyed.append((entry.page, title))
+        for detail in entry.unconfirmed:
+            if (entry.page, detail) not in self.unconfirmed:
+                self.unconfirmed.append((entry.page, detail))
+
+    def record_switch(
+        self,
+        page: str,
+        title: str,
+        *,
+        reverted: bool = False,
+        missing: bool = False,
+        greyed: bool = False,
+    ) -> AuditPage:
+        """行外配对、无标题或单选布局项的只读记账入口（#823）：与 `_audit_off` 产出同形事件。"""
+        if not missing:
+            self.seen.add((page, title))
+        entry = AuditPage(
+            page=page,
+            pages=1,
+            reverted=(title,) if reverted else (),
+            missing=(title,) if missing else (),
+            greyed=(title,) if greyed else (),
+        )
+        self.record(entry)
+        events.emit("guard_audit", **entry.to_dict())
+        return entry
+
+    def record_disconnect(self, step: str, detail: str) -> None:
+        target = step or "__run__"
+        if not any(existing == detail for _, existing in self.unconfirmed):
+            self.unconfirmed.append((target, detail))
+            self.unconfirmed_steps.add(target)
+
+    def reconcile(
+        self,
+        *,
+        expect: Mapping[str, Sequence[str]] | Collection[str] | None = None,
+        audit_notes: Sequence[tuple[str, str]] = (),
+        partial: bool = False,
+    ) -> None:
+        """收尾对账：把未进页就失败/跳过的段补进 `unconfirmed`，在全量且无未确认时核对 `--expect` 缺项。"""
+        for step_name, detail in audit_notes:
+            if detail.startswith("本机未安装"):
+                continue
+            if step_name not in self.unconfirmed_steps:
+                self.unconfirmed.append((step_name, detail))
+                self.unconfirmed_steps.add(step_name)
+        if self.unconfirmed or partial or expect is None:
+            return
+        if isinstance(expect, Mapping):
+            for exp_page, titles in expect.items():
+                if exp_page in self.visited_pages:
+                    continue
+                for raw in titles:
+                    if match_key(raw) and (exp_page, raw) not in self.missing:
+                        self.missing.append((exp_page, raw))
+            return
+        seen_keys = {match_key(t) for _, t in self.seen if match_key(t)}
+        already_missing = {match_key(t) for _, t in self.missing}
+        for raw in expect:
+            key = match_key(raw)
+            if key and key not in already_missing and not any(match_rank(sk, {key}) > 0 for sk in seen_keys):
+                self.missing.append(("", raw))
+                already_missing.add(key)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "reverted": [[pg, t] for pg, t in self.reverted],
+            "missing": [[pg, t] for pg, t in self.missing],
+            "greyed": [[pg, t] for pg, t in self.greyed],
+            "unconfirmed": [[pg, detail] for pg, detail in self.unconfirmed],
+        }
 
 # 点击后认确认框总共等多久：vivo 商店「个性化推荐」页的弹窗要 0.6 秒才进树，而一次读屏
 # 也要上百毫秒，1 秒是「能等到慢弹窗」与「没弹窗的页面不多付太多」之间的取值（#555）。
@@ -202,12 +354,15 @@ class Toggler:
         self.lost_note = lost_note                 # 丢失记录：off() 读 `miss`、读写 `missed`（ADR-0033）
         self.safe_mode = False           # 安全模式（参考脚本 / 录制版本不符）：只关点名的开关，不做整页全关
         self.changed = []                # (页面, 标题) 记录本次关掉的
+        self.audit = AuditLedger()       # 守护复查账本：与 `missed` 分立，不混进执行期台账（#823）
 
     def confirm(self):
         """开关后弹确认框就点确认类按钮，认出即返回按钮文字；没有弹窗返回 None。
 
         弹窗进树可能远慢于一次读屏（vivo 商店这一页要 0.6 秒），单次快照从点击那一刻起就
         必然错过，剩下的点击会落在遮罩上被吞（#555）。所以在 CONFIRM_WAIT 预算内轮询。"""
+        if AUDIT_MODE:
+            return None
         time.sleep(CONFIRM_SETTLE)
         found = wait.until(self.screen.confirm_target, timeout=CONFIRM_WAIT - CONFIRM_SETTLE,
                            poll=0.1, now=time.time, sleep=time.sleep)
@@ -229,6 +384,8 @@ class Toggler:
         开关是灰的（被上级开关禁用）的行不点、也不算失败：点了也不会变，以前报成「关不掉」（#333）。
         补点两轮仍没到位的，回退到点整行标题（只认行标题的页面，ADR-0024）：照样由回读确认。
         仍没拨到目标态的记进丢失记录：光打一行 ✗ 的话退出码还是 0、结果页标「成功」（#788）。"""
+        if AUDIT_MODE:
+            return self._audit_off(keep, only, page, max_screens)
         screen = self.screen
         # 页面刚打开还没画完：等开关出现，最多试 10 次（本段已走丢就不等）
         wait.until(screen.switches, tries=2 if self.lost_note.miss else 10, poll=0.2,
@@ -391,3 +548,171 @@ class Toggler:
             else:
                 screen.say(f"  · {page}：核对 {len(checked)} 项，调整 {done} 项" + ("（本页未找到目标开关）" if not checked else ""))
         return done
+
+    def _audit_off(self, keep=(), only=None, page="", max_screens=40) -> AuditPage:
+        """守护复查的只读分支（ADR-0027、#823）：复位页顶并按 `plan_switches()` 扫完整页，
+        开关本体一下都不点；结局按被改回、找不到、灰的、未确认四档分开记账并发 `guard_audit` 事件。"""
+        screen = self.screen
+        reverted: list[str] = []
+        greyed: list[str] = []
+        unconfirmed: list[str] = []
+        checked_titles: list[str] = []
+        kept_any = False
+        pages = 0
+        propagate: BaseException | None = None
+        effective_only = _effective_audit_only(page, only, AUDIT_EXPECT, AUDIT_RECIPE_SCOPE)
+
+        def plan_page(root):
+            rows = screen.switches(root)
+            return (plan_switches(rows, keep, effective_only, self.safe_mode, screen_h=screen.H,
+                                  disabled=lambda xy: disabled_at(root, xy)), rows)
+
+        try:
+            wait.until(screen.switches, tries=2 if self.lost_note.miss else 10, poll=0.2,
+                       now=time.time, sleep=time.sleep)
+            screen.scroll_top()
+            for _ in range(max_screens):
+                if screen.conn.locked():
+                    raise ScreenLocked("手机锁屏，请机主解锁")
+                root = screen.tree()
+                plan, rows = plan_page(root)
+                if plan.disabled or any(
+                    disabled_at(root, xy)
+                    for title, on, xy, *_ in rows
+                    if title in plan.checked and on != want_state(title)
+                ):
+                    root = screen.tree()
+                    plan, rows = plan_page(root)
+                pages += 1
+                kept_any = kept_any or bool(plan.kept)
+                page_checked = list(dict.fromkeys(t for t, *_ in rows if t in plan.checked))
+                for title in page_checked:
+                    checked_titles.append(title)
+                    self.audit.seen.add((page, title))
+                    want = want_state(title)
+                    bad_xys = [xy for r_title, on, xy, *_ in rows if r_title == title and on != want]
+                    if not bad_xys:
+                        continue
+                    if all(disabled_at(root, xy) for xy in bad_xys):
+                        if title not in reverted and title not in greyed:
+                            greyed.append(title)
+                    else:
+                        if title in greyed:
+                            greyed.remove(title)
+                        if title not in reverted:
+                            reverted.append(title)
+                if not screen.scroll_more():
+                    break
+            if kept_any and not checked_titles:
+                unconfirmed.append("安全模式不做整页复查")
+        except (adb_link.DeviceLost, ScreenLocked) as exc:
+            unconfirmed.append(str(exc))
+            propagate = exc
+        except Exception as exc:
+            unconfirmed.append(str(exc))
+            if "离开了当前设置页" in str(exc):
+                propagate = exc
+
+        missing = () if unconfirmed else _missing_on_page(
+            page, only, keep, checked_titles, AUDIT_EXPECT, recipe_scope=AUDIT_RECIPE_SCOPE,
+        )
+        result = AuditPage(
+            page=page,
+            pages=pages,
+            reverted=tuple(reverted),
+            missing=missing,
+            greyed=tuple(greyed),
+            unconfirmed=tuple(unconfirmed),
+        )
+        self.audit.record(result, step=screen.captures.step)
+        label = f"{page}：" if page else ""
+        if unconfirmed:
+            screen.say(f"  ! {label}守护复查未确认：{unconfirmed[0]}")
+        elif reverted or missing or greyed:
+            parts = []
+            if reverted:
+                parts.append(f"被改回 {len(reverted)} 项")
+            if missing:
+                parts.append(f"找不到 {len(missing)} 项")
+            if greyed:
+                parts.append(f"灰的 {len(greyed)} 项")
+            screen.say(f"  · {label}守护复查：{'，'.join(parts)}")
+        else:
+            screen.say(f"  · {label}守护复查：本页 {pages} 屏，全部在目标态")
+        events.emit("guard_audit", **result.to_dict())
+        if propagate is not None:
+            raise propagate
+        return result
+
+
+def _effective_audit_only(
+    page: str,
+    only: Collection[str] | None,
+    expect: Mapping[str, Sequence[str]] | Collection[str] | None,
+    recipe_scope: bool,
+) -> Collection[str] | None:
+    """`page_wide` 页（`only=None`）在给了期望清单时收窄为具名列表，使安全模式也能按清单复查（#823）。"""
+    if only is not None or expect is None:
+        return only
+    if isinstance(expect, Mapping):
+        return expect.get(page) if page in expect else None
+    return None if recipe_scope else expect
+
+
+def _missing_on_page(
+    page: str,
+    only: Collection[str] | None,
+    keep: Sequence[str] | tuple[str, ...],
+    checked_titles: Sequence[str],
+    expect: Mapping[str, Sequence[str]] | Collection[str] | None,
+    *,
+    recipe_scope: bool = False,
+) -> tuple[str, ...]:
+    """本页预期出现却没读到的标题：给了 `--expect` 时以期望清单为准（避免脚本同义词包误报），
+    未给时按 `only` 核对；只与通过筛选的 `checked_titles` 比对，`keep` 排除项不掩盖缺项（#823）。"""
+    expected: list[str] = []
+    if expect is not None:
+        if isinstance(expect, Mapping):
+            source: Iterable[str] = expect.get(page, ())
+        elif recipe_scope:
+            return ()
+        else:
+            source = expect
+        for raw in source:
+            if match_key(raw) and raw not in expected:
+                expected.append(raw)
+    elif only is not None:
+        keep_keys = {match_key(k) for k in keep if match_key(k)}
+        for raw in only:
+            key = match_key(raw)
+            if not key or want_state(raw) is None:
+                continue
+            if match_rank(key, keep_keys) == MATCH_EXACT:
+                continue
+            if raw not in expected:
+                expected.append(raw)
+    if not expected:
+        return ()
+    checked_keys = [match_key(t) for t in checked_titles if match_key(t)]
+    out = []
+    for raw in expected:
+        target_key = {match_key(raw)}
+        if not any(match_rank(ck, target_key) > 0 for ck in checked_keys):
+            out.append(raw)
+    return tuple(out)
+
+
+def load_expect_file(path: str) -> dict[str, list[str]] | list[str]:
+    """读取并校验 `--expect` 清单：只接受字符串数组 `[标题…]` 或按页字典 `{页名: [标题…]}`。"""
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if isinstance(data, Mapping):
+        out: dict[str, list[str]] = {}
+        for key, value in data.items():
+            if not isinstance(key, str) or not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                raise ValueError(f"--expect 按页字典的值必须是字符串列表：{path}")
+            out[key] = list(value)
+        return out
+    if isinstance(data, list) and all(isinstance(x, str) for x in data):
+        return list(data)
+    raise ValueError(f"--expect 需要 JSON 字符串数组或按页字符串列表字典：{path}")

@@ -8,7 +8,8 @@
   fast.py -s SERIAL off [保留词,…]      当前列表里开着的开关全关（保留词命中的不动），一路翻到底
   fast.py -s SERIAL scan                 只读：翻到底列出所有开关
   fast.py -s SERIAL only 词,词…         只关标题含这些词的开关
-  fast.py -s SERIAL run 机型脚本.py         跑一个品牌机型脚本
+  fast.py -s SERIAL run 机型脚本.toml       跑一个品牌机型脚本
+  fast.py -s SERIAL audit 机型脚本.toml     守护复查：按机型脚本只读回读，不点任何开关
 在脚本里：from fast import Phone
 """
 import tomllib
@@ -94,7 +95,10 @@ from phone.toggler import match_key as match_key, match_rank as match_rank
 from phone.toggler import greyed_titles as greyed_titles, plan_switches as plan_switches
 from phone.toggler import pick_retry_rows as pick_retry_rows, pick_title_rows as pick_title_rows
 from phone.toggler import readback as readback, still_greyed as still_greyed, still_open as still_open
+from phone.toggler import AuditLedger as AuditLedger, AuditPage as AuditPage
+from phone.toggler import audit_session as audit_session, load_expect_file
 from phone.toggler import Toggler
+import phone.toggler as _toggler
 # 拨动的常量与纯函数已随 `off()` 搬进 tool/phone/toggler.py（#1040），这里显式 re-export：
 # `from fast import plan_switches`、`fast.SwitchPlan` 与 `tests/test_switch_plan.py` 一行都不用改。
 
@@ -351,6 +355,10 @@ class Phone:
     # 按文字点、换页校验、等页、底栏、图标入口与回顶都在导航阶段；失败语义各方法不同（有的抛、
     # 有的只返回假），门面只转发。挡路的弹窗由阶段经注入的窄接口调 `Dismisser`，不回调门面。
     def tap(self, text, exact=False, scrolls=6, wait=0.6, quiet=False, seen=None):
+        if _toggler.AUDIT_MODE and text == "全部关闭":
+            if self.switches():
+                self.off(page=self.screen.captures.step)
+            return False
         return self.navigator.tap(text, exact, scrolls, wait, quiet, seen)
 
     def in_settings_page(self):
@@ -514,6 +522,69 @@ def main():
         sys.exit(1)
 
 
+def _parse_audit_args(rest):
+    expect = None
+    cleaned = []
+    idx = 0
+    while idx < len(rest):
+        if rest[idx] == "--expect":
+            if idx + 1 >= len(rest):
+                raise RuntimeError("--expect 需要指定 JSON 文件路径")
+            expect = load_expect_file(rest[idx + 1])
+            idx += 2
+            continue
+        cleaned.append(rest[idx])
+        idx += 1
+    return cleaned, expect
+
+
+def _prepare_recipe(p, rest, mode_note):
+    p.safe_mode = p.safe_mode or "--ref" in rest    # 参考脚本：off() 不做整页全关，由 run.py 传下来
+    cleaned = [x for x in rest if x != "--ref"]
+    if not cleaned:
+        raise RuntimeError("需要指定机型脚本路径（.toml）")
+    if not p.wait_unlocked():
+        print("✗ 手机一直锁屏，本步骤没有执行。请解锁手机、保持亮屏后重试")
+        return None
+    # 数据是 `.toml`（#1268）：记录版本从顶层 `build` 读；`.py` 脚本已不再装载。
+    recorded = str()   # pragma: no mutate 语义等价：只在真假判断与那一句提示里用，None 与空串同假
+    if str(cleaned[0]).lower().endswith(".toml"):
+        with open(cleaned[0], "rb") as f:
+            recorded = str(tomllib.load(f).get("build", ""))
+    build = p.shell("getprop ro.build.display.id").strip()
+    osv = p.shell("getprop ro.mi.os.version.incremental").strip()     # 小米：HyperOS 版本号
+    if recorded and not (build.startswith(recorded) or osv.startswith(recorded)):
+        p.safe_mode = True
+        print(f"⚠ 机型脚本是按 {recorded} 录的，这台是 {osv or build}：{mode_note}，没找到的段会快速跳过")
+    return cleaned
+
+
+def run_audit(p, rest):
+    """`fast.py -s SERIAL audit <脚本.toml> [--ref] [--expect 清单.json] [段名…]`（#823）。"""
+    args, expect = _parse_audit_args(rest)
+    cleaned = _prepare_recipe(p, args, "用安全模式复查（只核点名的开关）")
+    if cleaned is None:
+        return 2
+    started = time.time()
+    ledger = p.toggler.audit
+    try:
+        with audit_session(expect=expect, recipe_scope=True):
+            recipe = recipe_loader.run(cleaned[0], p, only=cleaned[1:])
+    except adb_link.DeviceLost as exc:
+        ledger.record_disconnect(p.screen.captures.step, str(exc))
+        events.emit("guard_audit", summary=True, **ledger.to_dict(), interrupted=True)
+        print(f"\n✗ {exc}\n守护复查中断：{time.time() - started:.0f} 秒", flush=True)
+        return 1
+    ledger.reconcile(expect=expect, audit_notes=recipe.rt.audit_notes, partial=bool(cleaned[1:]))
+    events.emit("guard_audit", summary=True, **ledger.to_dict(), failed_steps=list(recipe.rt.failed_steps))
+    print(
+        f"\n守护复查跑完：被改回 {len(ledger.reverted)} 项，找不到 {len(ledger.missing)} 项，"
+        f"灰的 {len(ledger.greyed)} 项，未确认 {len(ledger.unconfirmed)} 项，"
+        f"{time.time() - started:.0f} 秒"
+    )
+    return 1 if ledger.unconfirmed else 0
+
+
 def execute(p, cmd, rest):
     # 失败现场的归档名：run 在客户端是「关闭各 App 里的广告开关」这一步（`Task.kind` = recipe）
     p.screen.captures.task = "recipe" if cmd == "run" else cmd
@@ -548,21 +619,14 @@ def execute(p, cmd, rest):
     elif cmd == "only":
         t = time.time(); n = p.off(only=rest[0].split(","))
         print(f"关了 {n} 个，{time.time()-t:.1f} 秒")
+    elif cmd == "audit":
+        code = run_audit(p, rest)
+        if code:
+            sys.exit(code)
     elif cmd == "run":
-        p.safe_mode = p.safe_mode or "--ref" in rest    # 参考脚本：off() 不做整页全关，由 run.py 传下来
-        rest = [x for x in rest if x != "--ref"]
-        if not p.wait_unlocked():
-            print("✗ 手机一直锁屏，本步骤没有执行。请解锁手机、保持亮屏后重试"); sys.exit(2)
-        # 数据是 `.toml`（#1268）：记录版本从顶层 `build` 读；`.py` 脚本已不再装载。
-        recorded = str()   # pragma: no mutate 语义等价：只在真假判断与那一句提示里用，None 与空串同假
-        if str(rest[0]).lower().endswith(".toml"):
-            with open(rest[0], "rb") as f:
-                recorded = str(tomllib.load(f).get("build", ""))
-        build = p.shell("getprop ro.build.display.id").strip()
-        osv = p.shell("getprop ro.mi.os.version.incremental").strip()     # 小米：HyperOS 版本号
-        if recorded and not (build.startswith(recorded) or osv.startswith(recorded)):
-            p.safe_mode = True
-            print(f"⚠ 机型脚本是按 {recorded} 录的，这台是 {osv or build}：用安全模式跑（只关点名的开关），没找到的段会快速跳过")
+        rest = _prepare_recipe(p, rest, "用安全模式跑（只关点名的开关）")
+        if rest is None:
+            sys.exit(2)
         t = time.time()
         try:
             recipe = recipe_loader.run(rest[0], p, only=rest[1:])
