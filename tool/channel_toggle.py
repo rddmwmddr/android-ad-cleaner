@@ -74,7 +74,7 @@ def verdict(
     return ToggleVerdict.RETRY if attempt + 1 < tries else ToggleVerdict.UNCHANGED
 
 
-def vanished(reached: object) -> bool:
+def vanished(reached: bool) -> bool:
     """点后重认不到这一行（页面已变化或从列表消失）：不算已关，这一项停下来报未确认。"""
     return not reached
 

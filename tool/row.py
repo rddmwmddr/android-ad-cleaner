@@ -14,7 +14,7 @@
 """
 import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import TypeAlias, cast
+from typing import TypeAlias, TypeVarTuple, cast
 from xml.etree.ElementTree import Element
 
 # 顶部带阈值归 tool/geometry.py（#1431）：这里显式 re-export，`named_nodes` 的默认值与
@@ -23,6 +23,7 @@ from geometry import SHORT_CONTAINER_MAX, TOP_BAND as TOP_BAND
 
 Bounds: TypeAlias = tuple[int, int, int, int]
 Point: TypeAlias = tuple[int, int]
+_Rest = TypeVarTuple("_Rest")
 
 BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 LISTS = re.compile(r"ListView|RecyclerView|ScrollView", re.I)
@@ -195,17 +196,16 @@ def same_row(a, b, title_a, title_b):
     return a[0] < b[2] and b[0] < a[2]
 
 
-def dedupe[*Rest](items: Iterable[tuple[str, bool, Bounds, *Rest]]) -> list[tuple[str, bool, Bounds, *Rest]]:
+def dedupe(items: Iterable[tuple[str, bool, Bounds, *_Rest]]) -> list[tuple[str, bool, Bounds, *_Rest]]:
     """同一行只留最靠右的候选：整行可点与行内开关会各读到一个，整行那个的落点是卡片中心。
     items 与返回都是 [(标题, checked, bounds, …)]；前三项之外的东西原样带着走（#608 的标题落点），
     保留哪一条就留哪一条的。两列各自成行，都保留。"""
-    rows: list[tuple[str, bool, Bounds, *Rest]] = []
+    rows: list[tuple[str, bool, Bounds, *_Rest]] = []
     for sw in sorted(items, key=lambda s: (s[2][1] + s[2][3]) // 2):
         if rows and same_line(rows[-1][2], sw[2]):
             if same_row(rows[-1][2], sw[2], rows[-1][0], sw[0]):
                 if (sw[2][0] + sw[2][2]) // 2 > (rows[-1][2][0] + rows[-1][2][2]) // 2:
-                    # `(rows[-1][0],) + sw[1:]` 保持第 0 项外的尾部原样；mypy 1.18 对可变元组的切片拼合收不回原形状。
-                    rows[-1] = sw if sw[0] else cast(tuple[str, bool, Bounds, *Rest], (rows[-1][0],) + sw[1:])
+                    rows[-1] = sw if sw[0] else (rows[-1][0],) + sw[1:]
             else:
                 rows.append(sw)
         else:

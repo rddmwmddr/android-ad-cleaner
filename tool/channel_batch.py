@@ -181,7 +181,7 @@ def plan_queue(items: Iterable[QueueItem], channels: ChannelList, want_on: bool)
 
 # ---------- 第二遍：跑不跑、挑谁 ----------
 
-def second_pass(*, halted: bool, started: bool, retry: Sized, reached: object) -> bool:
+def second_pass(*, halted: bool, started: bool, retry: Sized, reached: int) -> bool:
     """第二遍跑不跑。页面加载慢时一次没认出（错误日志 10-28：关了 93 个剩 1 个，整步算失败）；
     这台已经关成功过才重试，华为那种一个都认不出的不重试，免得白等。"""
     if halted or not started or not retry or len(retry) > RETRY_MAX:

@@ -13,7 +13,7 @@
 按包探测的通知权限状态与 appops 模式不在这里：它们是一次额外 adb 往返，不随快照提前读。
 """
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum, StrEnum
 from typing import Any, Final, Protocol, TypeAlias
@@ -39,14 +39,18 @@ _NO_SHOT: Final = _ShotMark.NO_SHOT
 
 
 class PixelImage(Protocol):
-    """`pixel_on()` 只看截图的三件事：尺寸、转 RGB、按坐标取三通道像素。"""
+    """`pixel_on()` 只看截图的三件事：尺寸、转 RGB、按坐标取像素。
+
+    Pillow 的 `Image.getpixel` 静态标成 `float | tuple[int, ...] | None`（未按颜色模式分型），
+    而 `convert("RGB")` 后运行时必是三通道整数元组；返回处用 `Any` 兼容真实 `PIL.Image.Image` 与测试假图。
+    """
 
     @property
     def size(self) -> tuple[int, int]: ...
 
     def convert(self, mode: str) -> "PixelImage": ...
 
-    def getpixel(self, xy: Point) -> Sequence[int]: ...
+    def getpixel(self, xy: Point) -> Any: ...
 
 
 ScreenshotFn: TypeAlias = Callable[[], PixelImage]
@@ -245,7 +249,7 @@ def pixel_on(img: PixelImage, l: int, t: int, r: int, b: int) -> bool | None:
     img = img.convert("RGB")
     mid, _ = divmod(t + b, HALF)
     samples = (img.getpixel((int(l + (r - l) * fx), mid)) for fx in (0.25, 0.5, 0.75))
-    return max(max(pixel) - min(pixel) for pixel in samples) > 60
+    return bool(max(max(pixel) - min(pixel) for pixel in samples) > 60)
 
 
 def _self_drawn_on(shot: PixelImage, width: int, height: int, box: Bounds) -> bool | None:
