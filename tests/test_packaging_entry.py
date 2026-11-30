@@ -109,13 +109,14 @@ WINDOW_EXE = "/opt/AndroidAdCleaner/AndroidAdCleaner.exe"
 PYTHON_EXE = "/usr/local/bin/python3.12"
 
 
-def launch_once(argv, executable, start_error=None):
+def launch_once(argv, executable, start_error=None, probe_renderer=None, webview_mod=None):
     """跑一次入口：返回（退出码, stdout, stderr, 假 webview, 转发到的 cli_main, 未接住的异常）。
 
     `start_error` 让假 webview 在 `start()` 时抛出，模拟打包件起不来；此时 `main()` 会把异常
     抛回来（`--smoke-gui` 打完诊断行就 re-raise）。
     """
-    webview = types.SimpleNamespace(create_window=Mock(return_value=MagicMock()), start=Mock(side_effect=start_error))
+    webview = webview_mod or types.SimpleNamespace(
+        create_window=Mock(return_value=MagicMock()), start=Mock(side_effect=start_error))
     out, err = io.StringIO(), io.StringIO()
     code = crash = None
     with tempfile.TemporaryDirectory() as directory, \
@@ -127,7 +128,7 @@ def launch_once(argv, executable, start_error=None):
          patch.object(app, "cli_main") as cli_main, \
          redirect_stdout(out), redirect_stderr(err):
         try:
-            launch.main()
+            launch.main(probe_renderer=probe_renderer)
         except SystemExit as stop:
             code = stop.code
         except Exception as error:      # 启动失败被 re-raise，交给调用方断言
@@ -224,6 +225,73 @@ class SmokeStartupLineTests(unittest.TestCase):
 
     def test_line_stays_off_the_load_branch_for_other_errors(self):
         self.assertIn("load=no", self.smoke_line(RuntimeError("WebView2 runtime not found")))
+
+
+class WindowsEngineGuardTests(unittest.TestCase):
+    """#1495：Windows 请求 edgechromium 被 pywebview 静默降级到 mshtml 时，启动即报错，不显示空窗口。"""
+
+    def test_detect_windows_renderer_reads_guilib_initialize_and_falls_back_to_module_attr(self):
+        init = Mock(return_value=types.SimpleNamespace(renderer="mshtml"))
+        with_guilib = types.SimpleNamespace(guilib=types.SimpleNamespace(initialize=init))
+        self.assertEqual(launch.detect_windows_renderer(with_guilib), "mshtml")
+        init.assert_called_once_with("edgechromium")
+
+        without_guilib = types.SimpleNamespace(renderer="edgechromium")
+        self.assertEqual(launch.detect_windows_renderer(without_guilib), "edgechromium")
+
+    def test_mshtml_fallback_routes_to_startup_failed_without_starting_window(self):
+        reported = []
+        probe = Mock(return_value="mshtml")
+        with patch.object(app, "IS_WIN", True), \
+             patch.object(app, "startup_failed", side_effect=reported.append):
+            code, _, _, webview, _, crash = launch_once([], WINDOW_EXE, probe_renderer=probe)
+        self.assertIsNone(code)
+        self.assertIsNone(crash)
+        probe.assert_called_once_with(webview)
+        webview.start.assert_not_called()
+        self.assertEqual(len(reported), 1)
+        self.assertIsInstance(reported[0], app.EngineFallbackError)
+        self.assertEqual(reported[0].renderer, "mshtml")
+
+    def test_mshtml_fallback_in_smoke_mode_prints_startup_line_and_reraises(self):
+        with patch.object(app, "IS_WIN", True):
+            _, out, _, webview, _, crash = launch_once(
+                ["--smoke-gui"], CLI_EXE, probe_renderer=lambda _w: "mshtml")
+        webview.start.assert_not_called()
+        self.assertIsInstance(crash, app.EngineFallbackError)
+        self.assertIn("startup: ", out)
+
+    def test_edgechromium_passes_guard_and_starts_window_with_versioned_file_url(self):
+        with patch.object(app, "IS_WIN", True), \
+             patch.object(app, "startup_failed") as failed:
+            _, _, _, webview, _, crash = launch_once(
+                [], WINDOW_EXE, probe_renderer=lambda _w: "edgechromium")
+        self.assertIsNone(crash)
+        failed.assert_not_called()
+        webview.start.assert_called_once()
+        self.assertEqual(webview.start.call_args.kwargs["gui"], "edgechromium")
+        url = webview.create_window.call_args.args[1]
+        self.assertTrue(url.startswith("file://"))
+        self.assertTrue(url.endswith(f"?v={app.VERSION}"))
+
+    def test_late_renderer_downgrade_inside_start_cancels_window_initialization(self):
+        hooks = []
+        win = MagicMock()
+        win.events.initialized.__iadd__.side_effect = lambda fn: hooks.append(fn) or win.events.initialized
+        webview = types.SimpleNamespace(
+            renderer=None, create_window=Mock(return_value=win), start=Mock())
+
+        def fake_start(**_kwargs):
+            webview.renderer = "mshtml"
+            self.assertFalse(hooks[0](), "initialized 钩子返回 False 才能让 pywebview 取消显示窗口")
+
+        webview.start.side_effect = fake_start
+        reported = []
+        with patch.object(app, "IS_WIN", True), \
+             patch.object(app, "startup_failed", side_effect=reported.append):
+            launch_once([], WINDOW_EXE, probe_renderer=lambda _w: None, webview_mod=webview)
+        self.assertEqual(len(reported), 1)
+        self.assertIsInstance(reported[0], app.EngineFallbackError)
 
 
 if __name__ == "__main__":

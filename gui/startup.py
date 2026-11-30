@@ -25,6 +25,14 @@ COPIED_NOTE = "这段文字已复制到剪贴板，可以直接粘贴到反馈�
 MANUAL_COPY_NOTE = "自动复制没成功，在这个弹窗上按 Ctrl+C 也能复制整段文字。"
 
 
+class EngineFallbackError(RuntimeError):
+    """Windows 请求 edgechromium 却被 pywebview 静默降级到旧内核（如 mshtml）时抛出（#1495）。"""
+
+    def __init__(self, renderer):
+        self.renderer = renderer
+        super().__init__(f"窗口引擎降级到了 {renderer}，需要 edgechromium")
+
+
 def startup_advice(state, blocked, error, rejected, copied=None):
     """窗口起不来时给用户看的文案，以及要不要跳微软官网。
 
@@ -65,6 +73,12 @@ def _attribution(state, blocked, error, rejected):
             "办法二：没有这个文件，或者有了还是这样，从官方 Release 重新下载最新版，"
             "完整解压后再打开。\n\n"
             f"（{error}）", False)
+    if isinstance(error, EngineFallbackError):
+        return (
+            "这台电脑的微软 Edge WebView2 内核没有启用，窗口被降级到了旧版 IE 内核，界面没法显示。\n\n"
+            "点「确定」打开微软官网，下载安装或修复「Evergreen Bootstrapper」"
+            "（Windows 10 还需确认 .NET Framework 为 4.6.2 及以上）后重新打开本程序。\n\n"
+            f"（{error}）", True)
     if state == "unknown":
         return (
             "程序启动失败。这台电脑的 WebView2 状态没能确认（多半是注册表读取受限），"

@@ -142,13 +142,95 @@ function setStep(n){
 function modal(html, wide){ updateVisible = false; $("#modalbox").innerHTML = html; $("#modalbox").classList.toggle("wide", !!wide); $("#modal").classList.add("show"); }
 function closeModal(){ updateVisible = false; $("#modal").classList.remove("show"); }
 
-window.addEventListener("pywebviewready", async () => {
-  api = window.pywebview.api;
-  ENV = await api.env();
-  $("#ver").textContent = "版本 " + ENV.version;
-  showConnect();
-  updateAction("check_update");
+/* ---------- 启动兜底与全局错误出口（#1495） ---------- */
+const BRIDGE_POLL_MS = 100, BRIDGE_TIMEOUT_MS = 5000;
+const URL_VERSION = new URLSearchParams(location.search).get("v") || "";
+let booted = false, bootTimer = null, bootTimedOut = false, fatalError = null, bootDiagText = "";
+
+function clientVersion(){
+  return ENV.version || URL_VERSION || "未知";
+}
+function formatError(err){
+  if (!err) return "未知错误";
+  if (typeof err === "string") return err;
+  return err.stack || err.message || String(err);
+}
+function paintBootPanel(heading, lead, detail){
+  const ver = clientVersion();
+  const ua = navigator.userAgent || "未知";
+  bootDiagText = [`故障：${heading}`, `客户端版本：${ver}`, `UA：${ua}`, ...(detail ? [`错误详情：\n${detail}`] : [])].join("\n");
+  const el = main();
+  if (!el) return;
+  el.innerHTML = `<h1>${esc(heading)}</h1><p class="lead">${esc(lead)}</p>
+    <div class="card" id="boot-error">
+      <div class="kv" style="margin-bottom:10px"><small>客户端版本</small><span id="boot-ver">${esc(ver)}</span></div>
+      <div class="kv" style="margin-bottom:10px"><small>浏览器内核（UA）</small><span id="boot-ua" style="font-family:var(--mono);font-size:12px;word-break:break-all">${esc(ua)}</span></div>
+      ${detail ? `<pre class="report" id="boot-detail">${esc(detail)}</pre>` : ""}
+      <div id="boot-copy-msg" class="note info hide" style="margin-top:12px"></div>
+      <div class="actions"><button class="btn" id="boot-copy" onclick="copyBootDiag()">复制诊断</button></div>
+    </div>`;
+}
+async function copyBootDiag(){
+  let ok = false;
+  if (api && typeof api.copy_text === "function"){
+    try { ok = !!(await api.copy_text(bootDiagText)); } catch (_e) { ok = false; }
+  }
+  if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === "function"){
+    try { await navigator.clipboard.writeText(bootDiagText); ok = true; } catch (_e) { ok = false; }
+  }
+  const msg = $("#boot-copy-msg");
+  if (msg){
+    msg.textContent = ok ? "诊断信息已复制到剪贴板，可以直接粘贴到反馈里。" : "自动复制未成功，请手动选中上方文字按 Ctrl+C 复制。";
+    msg.classList.remove("hide");
+  }
+  return ok;
+}
+function reportFatalError(err){
+  if (fatalError !== null || (!booted && bootTimedOut)) return;
+  fatalError = formatError(err);
+  clearInterval(bootTimer); bootTimer = null;
+  paintBootPanel("界面运行出错", "捕获到未处理的脚本错误，请复制下方诊断信息反馈给维护者。", fatalError);
+}
+window.onerror = (_msg, _src, _line, _col, err) => {
+  reportFatalError(err || _msg);
+  return true;
+};
+window.addEventListener("unhandledrejection", ev => {
+  ev.preventDefault();
+  reportFatalError(ev.reason);
 });
+
+function bridgeReady(){
+  /* pywebview 在 document-start 先注入 api: {} 空壳，等 finish.js 跑完 _createApi 才有方法。 */
+  return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.env === "function");
+}
+async function boot(){
+  if (booted || !bridgeReady()) return;
+  booted = true;
+  clearInterval(bootTimer); bootTimer = null;
+  try {
+    api = window.pywebview.api;
+    ENV = await api.env();
+    if (fatalError !== null) return;
+    $("#ver").textContent = "版本 " + ENV.version;
+    showConnect();
+    updateAction("check_update");
+  } catch (err) {
+    reportFatalError(err);
+  }
+}
+window.addEventListener("pywebviewready", boot);
+const bootStartedAt = Date.now();
+boot();
+if (!booted){
+  bootTimer = setInterval(() => {
+    if (bridgeReady()){ boot(); return; }
+    if (!booted && !bootTimedOut && fatalError === null && Date.now() - bootStartedAt >= BRIDGE_TIMEOUT_MS){
+      bootTimedOut = true;
+      paintBootPanel("窗口桥没有起来", "界面未能连上本地客户端服务，按钮暂时无法响应。请复制下方诊断信息反馈给维护者。");
+    }
+  }, BRIDGE_POLL_MS);
+}
 
 /* ---------- 应用内更新 ---------- */
 let updateState = {}, updateVisible = false, updateTimer = null, updateSource = "gitee", updateRequest = 0;

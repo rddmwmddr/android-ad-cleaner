@@ -197,6 +197,22 @@ class StartupAdviceTests(unittest.TestCase):
         self.assertIn("解除锁定", text)
         self.assertNotIn("AndroidAdCleaner.exe.config", text)
 
+    def test_engine_fallback_points_at_webview2_even_when_registry_says_installed(self):
+        """#1495：pywebview 静默降级到 mshtml 时，即使注册表读到 installed 也给内核未启用提示并开官网。"""
+        from gui import app
+        for state in ("installed", "unknown", "missing"):
+            with self.subTest(state=state):
+                text, open_site = self.advice(state, error=app.EngineFallbackError("mshtml"))
+                self.assertIn("Evergreen Bootstrapper", text)
+                self.assertIn("mshtml", text)
+                self.assertTrue(open_site)
+
+    def test_motw_still_wins_over_engine_fallback_when_files_are_blocked(self):
+        from gui import app
+        text, open_site = self.advice("installed", blocked=("x",), error=app.EngineFallbackError("mshtml"))
+        self.assertIn("解除锁定", text)
+        self.assertFalse(open_site)
+
 
 class CopyNoteTests(unittest.TestCase):
     """#811：弹窗之前先替用户复制好；复制不进去时退回按 Ctrl+C。"""

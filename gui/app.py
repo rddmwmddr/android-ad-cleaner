@@ -31,6 +31,7 @@ _attribution = startup._attribution
 win_clipboard = startup.win_clipboard
 COPIED_NOTE = startup.COPIED_NOTE
 MANUAL_COPY_NOTE = startup.MANUAL_COPY_NOTE
+EngineFallbackError = startup.EngineFallbackError
 
 
 APP_NAME = "肉呆去广告"
@@ -492,9 +493,13 @@ class Api:
     # ----- 基础 -----
     def env(self):
         update_install.confirm_started(self.data.updates, VERSION, sys.executable)
+        try:
+            names = os.listdir(os.path.join(toolpath.BASE, "images"))
+        except OSError:
+            names = []
         return {"adb": self.adb, "data": self.data.root, "version": VERSION, "os": platform.system(),
                 "harmony": self.harmony_bridge.enabled,
-                "images": [f for f in sorted(os.listdir(os.path.join(toolpath.BASE, "images"))) if f.startswith("dev-")]}
+                "images": [f for f in sorted(names) if f.startswith("dev-")]}
 
     def harmony(self, action, serial="", mode="clean", segments=None):
         """鸿蒙窗口桥只转发；装配与状态在 `harmony_bridge.HarmonyBridge`（#898）。"""

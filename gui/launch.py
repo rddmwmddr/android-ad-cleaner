@@ -15,6 +15,7 @@ else:                               # 打包件与 `python gui/launch.py`：没�
 
 
 CLI_PROGRAM = "aac-cli"
+WINDOWS_GUI = "edgechromium"
 
 USAGE = """\
 用法：aac-cli --cli run.py <命令>
@@ -100,7 +101,28 @@ def smoke_gui(window, result):
         window.destroy()
 
 
-def main():
+def detect_windows_renderer(webview_mod):
+    """在显示窗口前初始化 pywebview 后端并读取实际选中的渲染引擎（#1495）。
+
+    pywebview 的 `winforms.py` 在 `_is_chromium()` 为假时不抛异常，而是静默落到
+    `renderer = 'mshtml'`；`guilib.initialize()` 带幂等守卫，先调一次即可在建窗前拿到结论。
+    测试里的轻量替身没有 `guilib` 时退读 `webview_mod.renderer`。
+    """
+    guilib_mod = getattr(webview_mod, "guilib", None)
+    if guilib_mod is not None and callable(getattr(guilib_mod, "initialize", None)):
+        backend = guilib_mod.initialize(WINDOWS_GUI)
+        return getattr(backend, "renderer", None)
+    return getattr(webview_mod, "renderer", None)
+
+
+def ensure_windows_engine(webview_mod, probe=None):
+    """Windows 必须跑在 edgechromium 上；被静默降级到 mshtml 等旧内核时当场抛出（#1495）。"""
+    renderer = (probe or detect_windows_renderer)(webview_mod)
+    if renderer is not None and renderer != WINDOWS_GUI:
+        raise app.EngineFallbackError(renderer)
+
+
+def main(probe_renderer=None):
     action = dispatch(sys.argv[1:])
     if action == "harmony-smoke":
         app._fix_stdio()
@@ -136,7 +158,8 @@ def main():
         api.harmony_bridge.enabled = False
     result = {"ok": False}
     # 明确 file://：裸文件路径会启动 Bottle HTTP 服务，部分 Windows 环境回环连接超时（#18）。
-    url = Path(app.BASE, "gui", "web", "index.html").resolve().as_uri()
+    # 附带版本号查询串：窗口桥没起来时前端调不到 api.env()，错误面板从地址栏取客户端版本（#1495）。
+    url = Path(app.BASE, "gui", "web", "index.html").resolve().as_uri() + f"?v={app.VERSION}"
     w = webview.create_window(app.APP_NAME, url, js_api=api, hidden=smoke,
                               width=1080, height=780, min_size=(900, 640))
     api.updater.installer.close = w.destroy
@@ -151,9 +174,20 @@ def main():
     if smoke:
         options.update(func=smoke_gui, args=(w, result))
     if app.IS_WIN:
+        fallback = []
+        def check_initialized():
+            renderer = getattr(webview, "renderer", None)
+            if renderer is not None and renderer != WINDOWS_GUI:
+                fallback.append(app.EngineFallbackError(renderer))
+                return False
+            return True
+        w.events.initialized += check_initialized
         try:
-            webview.start(gui="edgechromium", **options)
-        except Exception as e:      # 启动失败：缺 WebView2、MOTW 拦、dll 被判成远程来源、其他（#228、#597）
+            ensure_windows_engine(webview, probe=probe_renderer)
+            webview.start(gui=WINDOWS_GUI, **options)
+            if fallback:
+                raise fallback[0]
+        except Exception as e:      # 启动失败：缺 WebView2、引擎降级、MOTW 拦、dll 被判成远程来源、其他（#228、#597、#1495）
             if smoke:
                 print(f"startup: {app.winpreflight.describe(app.BASE, error=e)}", flush=True)
                 raise
