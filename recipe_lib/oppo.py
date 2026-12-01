@@ -518,6 +518,11 @@ def hide_carousel(p, rt):
         wait_page(p, rt, activity, "推荐服务")
         before = read_switches(p, rt, activity, "推荐服务", max_screens=1)
         rt.require("推荐服务" in before, "未读到推荐服务总开关，未操作")
+        if not before["推荐服务"]:
+            # 总开关原已关闭时，ColorOS 会把下方轮播单选子项从视图树收起（#1580）
+            rt.confirm(1)
+            print("  · 推荐服务：总开关原已关闭，轮播子项不显示，未点击", flush=True)
+            return
         choices = carousel_choices(p, rt, p.tree())
         if not choices["不显示轮播推荐"][0]:
             l, t, r, b = choices["不显示轮播推荐"][1]
@@ -534,6 +539,11 @@ def hide_carousel(p, rt):
         """只认单选控件自己的标签；不合并祖先子树的文字，也不点预览图里的同名文字（沿用 #280 的做法）。"""
         before = read_switches(p, rt, "推荐服务")
         rt.require("推荐服务" in before, "未读到推荐服务总开关")
+        if not before["推荐服务"]:
+            # 总开关原已关闭时，ColorOS 会把下方轮播单选子项从视图树收起（#1580）
+            rt.confirm(1)
+            print("  · 推荐服务：总开关原已关闭，轮播子项不显示，未点击", flush=True)
+            return
 
         def choices():
             root = p.tree()

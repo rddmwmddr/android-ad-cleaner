@@ -636,6 +636,25 @@ class CarouselTests(unittest.TestCase):
             self.scope["hide_carousel"]()
         self.p.click.assert_not_called()
 
+    def test_master_switch_already_off_skips_collapsed_radio_children(self):
+        """#1580：PMX110 真机「推荐服务」总开关原已关闭时，页面无 RadioButton 子项，不应报无法确认单选。"""
+        self.scope["read_switches"] = Mock(return_value={"推荐服务": False})
+        self.p.tree.return_value = ET.fromstring('''<hierarchy>
+          <node class="android.widget.TextView" resource-id="android:id/title"
+                text="推荐服务" bounds="[112,420][950,496]"/>
+          <node class="android.widget.Switch" resource-id="android:id/switch_widget"
+                text="关闭" checkable="true" checked="false" enabled="true"
+                bounds="[1006,416][1160,500]"/>
+        </hierarchy>''')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.scope["hide_carousel"]()
+        self.p.tree.assert_not_called()
+        self.p.click.assert_not_called()
+        self.p.changed.append.assert_not_called()
+        self.assertEqual(self.scope["VERIFIED_SWITCHES"], 1)
+        self.assertIn("总开关原已关闭", buf.getvalue())
+
 
 class NegativeScreenTests(unittest.TestCase):
     def test_carousel_failure_still_closes_independent_hot_news(self):
