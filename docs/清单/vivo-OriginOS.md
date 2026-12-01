@@ -9,6 +9,7 @@
 - iQOO Z11 Turbo（V2536A，OriginOS 6，Android 16），2026-11-01，无专用脚本，`--ref` 安全模式实测。
 - vivo V2309A（OriginOS 6，Android 16，`PD2309E_A_16.2.15.0.W10`，商店 V10.5.31.0），2026-11-03，社区实测（[#530](https://github.com/rddmwmddr/android-ad-cleaner/issues/530)），专用脚本 `recipes/vivo/V2309A/`。
 - vivo V2303A（OriginOS 7，Android 17，`CP2A.260605.016`），2026-11-04，社区实测（[#579](https://github.com/rddmwmddr/android-ad-cleaner/issues/579)），专用脚本 `recipes/vivo/V2303A/`，维护方未在本机复跑。
+- iQOO Neo10（V2425A，OriginOS 7，Android 17，`PD2425_A_17.2.13.2.W10`，商店 V10.6.21.0），2026-12-01，社区实测，专用脚本 `recipes/vivo/V2425A/`（七段整轮 172 秒通过，维护方未在本机复跑）。
 
 iQOO 结构相近。当前源码有 `recipes/vivo/V2547DA/`、`recipes/vivo/V2547A/`、`recipes/vivo/V2545A/`、`recipes/vivo/V2309A/`、`recipes/vivo/V2303A/` 五份机型脚本，均已真机跑过（V2547DA 124 秒，V2547A 126 秒，V2545A 121 秒，V2309A 167 秒，整轮均通过；V2303A 只做了七段安全模式自检，整轮用时未测；其中 V2309A 与 V2303A 为社区实测、维护方未在本机复跑）；V2547DA 的商店段与齿轮判据在 2026-11-03 改动过（[#530](https://github.com/rddmwmddr/android-ad-cleaner/issues/530)），齿轮落地校验与浏览器段的入口重写在 2026-11-07 又改过（[#575](https://github.com/rddmwmddr/android-ad-cleaner/issues/575)、[#753](https://github.com/rddmwmddr/android-ad-cleaner/issues/753)），OriginOS 6 变体这几处都没在真机上复测。V2547DA 另有 Android 17 变体 `recipes/vivo/V2547DA/V2547DA-android17.toml`，系统版本对上 `PD2547D_A_17.1.10.2` 时自动选它（其余 17.x 小版本对不上，仍走 Android 16 脚本并进安全模式）；入口按 #220 的报告者实测写，2026-11-07 已在本机整段复测（见下文）。五份脚本对应不同机型与系统版本，入口差异见下文「OriginOS 7（Android 17）的不同之处」、「X Fold6 的差异」、「V2536A 的差异」、「V2309A 的差异」和「V2303A 的差异」；版本对不上时引擎会走安全模式。发布与验证范围见[归档记录](../归档/CHANGELOG-0.3.0及更早.md)。
 符号：🔴 关掉　🟢 保留　⚠️ 注意
@@ -325,3 +326,14 @@ V2547DA 的 Android 17 变体（`recipes/vivo/V2547DA/V2547DA-android17.toml`）
 | 全局搜索三个子页 | 一段串起来，子页抛异常（如「离开设置页」）会带掉后面的子页 | 每个子页先重新 `p.setting("全局搜索")` 回主页再钻，单页失败只跳过该页，并打印 `· <子页> 跳过：<原因>` |
 | 全局搜索 → 首页展示内容 | 有「搜索框推荐词」「推荐卡片」 | 只有「语音搜索」「应用建议」，应用建议属常用建议不关；`only=` 找不到即跳过 |
 | 全局搜索 → 推荐热搜榜单 | 存在该入口 | Android 17 上没有（同 #220），找不到即跳过 |
+
+## V2425A（iQOO Neo10）的差异
+
+实测：iQOO Neo10（V2425A），OriginOS 7 / Android 17，`PD2425_A_17.2.13.2.W10`，2026-12-01，社区实测（维护方未在本机复跑）。专用脚本 `recipes/vivo/V2425A/V2425A.toml`，七段（系统广告 / 全局搜索 / 阅图锁屏 / 应用商店 / 浏览器 / i管家 / 天气）真机整轮跑通，复跑耗时 172 秒、退出码 0；应用版本：商店 V10.6.21.0、浏览器 V31.4.22.3、全局搜索 V8.90.67.3、阅图锁屏 V12.11.2.3、i管家 V9.4.5.3、天气 V9.5.1.01、快应用 V1.20.6.920。
+
+| 位置 | 其它 vivo Android 17 机型 | V2425A（`PD2425_A_17.2.13.2.W10`） |
+|---|---|---|
+| 应用商店设置页 | V2547DA（商店 V10.5.20.0）可直达 `AppstoreSettingsActivity` | 商店 V10.6.21.0 无法直达 `AppstoreSettingsActivity`，改走底部「我的 → 齿轮」进入 |
+| 应用商店 → 服务管理 | 旧版为 `FunctionManagerActivity` 列表行内直接拨开关 | 商店 V10.6.21.0 改为每项点击进入 `ServiceDetailActivity` 子页关闭，且新增「**首页顶部Tab活动**」；子页开关标题随状态变化（「`<服务名>已打开`」→「`<服务名>已关闭`」），脚本改用家族库 `off_one` 按前缀匹配回读；「我的页-我的服务」「空间清理」保留 |
+| 快应用（`com.vivo.hybrid`） | V2547A 上 `quickapp off` 可写 `switch_quick_app_service = 0` | 本版 `quickapp off` 写入后校验失败（系统收紧权限，原值保留），建议在手机「设置 → 应用 → 快应用」手动关闭通知或服务 |
+| 智能侧边栏 | — | 开启系统智能侧边栏时，只读 `adapt explore` 可能因浮层 `SideSlideDisplayPanel` 误判前台窗口；正式七段脚本不受影响 |
