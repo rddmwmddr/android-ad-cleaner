@@ -658,7 +658,74 @@ class NegativeScreenTests(unittest.TestCase):
         scope["hide_carousel"].assert_called_once_with()
         scope["close_named_optional"].assert_called_once_with(["热点资讯"], "热点资讯")
         self.assertEqual([c.args[0] for c in scope["row"].call_args_list], ["设置", "推荐服务"])
+        self.assertIs(scope["row"].call_args_list[0].kwargs.get("labelled"), True)
         self.assertIn("InfoFlowSettingActivity", scope["open_page"].call_args.args[0])    # 直达，不回设置页找（#650）
+
+    def test_setting_gear_with_update_badge_suffix_is_matched(self):
+        """#1578：PMX110 负一屏有更新提示时顶栏齿轮 content-desc 为「设置,有新通知」，按带分隔符主语命中。"""
+        p = phone_mock(W=1272, H=2772)
+        p.locked.return_value = False
+        p.on_screen.return_value = True
+        p.settle.return_value = True
+        p.find.side_effect = lambda t, exact=False: t == "推荐服务"
+        p.texts.return_value = []
+        p.focus.return_value = "com.coloros.assistantscreen/com.oplus.assistantscreen.setting.activity.MyCenterActivity"
+        p.tree.return_value = ET.fromstring('''<hierarchy>
+          <node class="android.widget.Button" resource-id="com.coloros.assistantscreen:id/menu_my_feedback"
+                clickable="true" content-desc="帮助与客服" bounds="[901,164][1041,304]"/>
+          <node class="android.widget.Button" resource-id="com.coloros.assistantscreen:id/menu_my_setting"
+                clickable="true" text=" " content-desc="设置,有新通知" bounds="[1076,164][1216,304]"/>
+          <node class="android.widget.TextView" clickable="true" text="设置壁纸" bounds="[56,900][400,980]"/>
+        </hierarchy>''')
+        scope = load(p, case=self)
+        scope["row"]("设置", title="推荐服务", labelled=True, scrolls=0)
+        p.click.assert_called_once_with(1146, 234)
+
+    def test_exact_and_suffixed_settings_on_same_screen_stop_as_ambiguous(self):
+        """#1578：同屏同时出现「设置,有新通知」与精确「设置」卡片时按不唯一停下，不绕过守卫误点卡片。"""
+        p = phone_mock(W=1272, H=2772)
+        p.locked.return_value = False
+        p.on_screen.return_value = True
+        p.focus.return_value = "com.coloros.assistantscreen/com.oplus.assistantscreen.setting.activity.MyCenterActivity"
+        p.tree.return_value = ET.fromstring('''<hierarchy>
+          <node class="android.widget.Button" clickable="true" content-desc="设置,有新通知" bounds="[1076,164][1216,304]"/>
+          <node class="android.widget.TextView" clickable="true" text="设置" bounds="[238,1885][518,1951]"/>
+        </hierarchy>''')
+        scope = load(p, case=self)
+        with self.assertRaisesRegex(RuntimeError, "入口不唯一"):
+            scope["row"]("设置", title="推荐服务", labelled=True, scrolls=0)
+        p.click.assert_not_called()
+
+    def test_labelled_matching_applies_only_on_initial_screen(self):
+        """#1578：带后缀匹配只对首屏顶栏生效，翻屏后不误点信息流卡片里的「设置,…」。"""
+        p = phone_mock(W=1272, H=2772)
+        p.locked.return_value = False
+        p.on_screen.return_value = True
+        p.scroll_more.return_value = False
+        p.focus.return_value = "com.coloros.assistantscreen/com.oplus.assistantscreen.setting.activity.MyCenterActivity"
+        p.tree.side_effect = [
+            ET.fromstring('<hierarchy/>'),
+            ET.fromstring('<hierarchy><node clickable="true" text="设置,卡片管理" bounds="[56,900][400,980]"/></hierarchy>'),
+        ]
+        scope = load(p, case=self)
+        with self.assertRaisesRegex(RuntimeError, "没找到入口「设置」"):
+            scope["row"]("设置", title="推荐服务", labelled=True, scrolls=1)
+        p.click.assert_not_called()
+
+    def test_unseparated_prefix_is_not_mistaken_for_settings(self):
+        """#1578：「设置壁纸」与「去功能设置里重新开启」无分隔符或非前缀，labelled=True 也不误点。"""
+        p = phone_mock(W=1272, H=2772)
+        p.locked.return_value = False
+        p.on_screen.return_value = True
+        p.focus.return_value = "com.coloros.assistantscreen/com.oplus.assistantscreen.setting.activity.MyCenterActivity"
+        p.tree.return_value = ET.fromstring('''<hierarchy>
+          <node class="android.widget.TextView" clickable="true" text="设置壁纸" bounds="[56,900][400,980]"/>
+          <node class="android.widget.TextView" clickable="true" text="去功能设置里重新开启" bounds="[56,1020][600,1100]"/>
+        </hierarchy>''')
+        scope = load(p, case=self)
+        with self.assertRaisesRegex(RuntimeError, "没找到入口「设置」"):
+            scope["row"]("设置", title="推荐服务", labelled=True, scrolls=0)
+        p.click.assert_not_called()
 
 
 class GameCenterTests(unittest.TestCase):

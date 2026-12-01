@@ -379,22 +379,28 @@ def store_privacy(p, rt):
             return True
     return False
 
-def row(p, rt, text, title=None, package=None, activity=None, scrolls=8, tries=1):
+def row(p, rt, text, title=None, package=None, activity=None, scrolls=8, tries=1, labelled=False):
     """只点具名导航行，避免点隐私页的过度授权横幅；坐标来自当前节点。
 
     `text` 可以给一组等价文案，按顺序试：软件商店的隐私入口随商店 App 版本叫「隐私」或
     「隐私授权管理」（#907）。认不到时留下停在哪个页面与结构摘要，与 note_miss 同形。
-    `tries` 是点击被弹窗淡出动画吞掉时的重试次数（#286）；页面没换才重点，坐标仍然有效。"""
+    `tries` 是点击被弹窗淡出动画吞掉时的重试次数（沿用 #286）；页面没换才重点，坐标仍然有效。
+    `labelled=True` 在首屏按 `_labelled` 认带状态后缀的主语（#1578）。"""
     names = (text,) if isinstance(text, str) else tuple(text)
     p.await_page()
     where = p.focus()
     for index in range(scrolls + 2):
         root = p.tree()
         parents = {child: node for node in root.iter() for child in node}
+        use_labelled = labelled and index == 0
         for name in names:
-            matches = [n for n in root.iter("node")
-                       if (n.get("text") or n.get("content-desc") or "").strip() == name
-                       and p.on_screen(n)]
+            matches = []
+            for n in root.iter("node"):
+                if not p.on_screen(n):
+                    continue
+                label = (n.get("text") or "").strip() or (n.get("content-desc") or "").strip()
+                if _labelled(label, name) if use_labelled else label == name:
+                    matches.append(n)
             rt.require(len(matches) <= 1, f"「{name}」入口不唯一，未点击")
             if not matches:
                 continue
@@ -924,7 +930,7 @@ def assistant_screen(p, rt):
     before = p.sig()
     p.click((l + r) // 2, (t + b) // 2)
     p.settle(before, 2.4)
-    row(p, rt, "设置", title="推荐服务")
+    row(p, rt, "设置", title="推荐服务", labelled=True)
     row(p, rt, "推荐服务")
     where = p.focus()
     carousel_error = None
