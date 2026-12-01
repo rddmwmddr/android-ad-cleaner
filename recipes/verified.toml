@@ -378,6 +378,14 @@ tier = "部分"
 evidence = "机主自测"
 body_hash = "b7d9a1180fff0c45"
 
+["vivo/V2425A/V2425A.toml"]
+build = "PD2425_A_17.2.13.2.W10"
+date = "2026-12-01"
+by = "@Iwassoobsessedwith"
+tier = "部分"
+evidence = "机主自测"
+body_hash = "993c548bbc99a986"
+
 # 10-29 那次是 14 Pro 社区实测（Issue #317），头注没留验证人 ID。
 ["xiaomi/2304FPN6DC/2304FPN6DC.toml"]
 build = "OS3.0.308.0.WNBCNXM"

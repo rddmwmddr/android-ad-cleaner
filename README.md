@@ -149,6 +149,7 @@ https://t.me/+A5X3Mxzs-Cg3NjYx
 | vivo（iQOO） | Z11 Turbo（V2536A） | OriginOS 6<br>Android 16 | — | ✅ | — |
 | vivo | V2309A | OriginOS 6<br>Android 16 | ✅ 11-03 | ✅ | — |
 | vivo | V2303A | OriginOS 7<br>Android 17 | ⚠️ 11-04 | ✅ | — |
+| vivo（iQOO） | Neo10（V2425A） | OriginOS 7<br>Android 17 | ✅ 12-01 | ✅ | — |
 | 一加 | Ace 2（PHK110） | ColorOS 16.0.5<br>Android 16 | ✅ 10-25 | ✅ | ⚠️ 11 |
 | 一加 | Ace 2（PHK110） | ColorOS 15.0.0.601<br>Android 15 | ⚠️ 10-29 | 部分 | — |
 | realme | GT Neo5 SE（RMX3700） | ColorOS 16.0.5.1300<br>Android 16 | ✅ 11-02 | ✅ | — |
