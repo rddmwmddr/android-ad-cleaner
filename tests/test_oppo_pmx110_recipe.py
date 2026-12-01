@@ -649,6 +649,7 @@ class CarouselTests(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.scope["hide_carousel"]()
+        self.scope["read_switches"].assert_called_once_with("推荐服务")
         self.p.tree.assert_not_called()
         self.p.click.assert_not_called()
         self.p.changed.append.assert_not_called()
