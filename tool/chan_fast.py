@@ -715,7 +715,21 @@ def appops_denied(p, pk):
         return False            # 这条既有判据读到断线时按「没关」处理，不改变 #426 的收容行为
 
 
-def restore_appops(reader, modes):
+def denied_appops(reader, modes, current=None):
+    """批次结束时核对「原值未拒、现值被拒（ignore / deny）」的反向副作用（#1467）：
+    点错或认错行把整个应用的通知关掉时，收尾兜底点名包名；原值本就被拒或读不出来（unknown）的不算。
+    这一步只报告，不写回手机状态。"""
+    denied = []
+    for package, original in sorted(modes.items()):
+        if original in APPOPS_DENIED or original == "unknown":
+            continue
+        mode = current[package] if current is not None and package in current else appops_mode(reader, package)
+        if mode in APPOPS_DENIED:
+            denied.append(package)
+    return denied
+
+
+def restore_appops(reader, modes, current=None):
     """批次结束时只还原「原值 default、现值 allow」这一种副作用（#330 第 4 条）：
     访问应用通知页可能把权限模式提成 allow，其他组合一律不动。
     modes：批次开始时记下的包名 → 模式。返回（观察到被改过的应用，没能恢复的应用）；
@@ -724,7 +738,8 @@ def restore_appops(reader, modes):
     for package, original in sorted(modes.items()):
         if original != "default":
             continue
-        if appops_mode(reader, package) != "allow":
+        mode = current[package] if current is not None and package in current else appops_mode(reader, package)
+        if mode != "allow":
             continue
         changed.append(package)
         try:
@@ -738,14 +753,23 @@ def restore_appops(reader, modes):
     return changed, failed
 
 
-def restore_report(reader, modes):
-    """收尾时恢复通知权限模式并说明结果；返回要加进失败计数的数（#330 第 4 条）。
-    「确实发生过改动」走上报载荷：这条副作用在哪些机型上成立，只有报告里能看到。"""
+def _restore_report(reader, modes):
+    """收尾时核对通知权限模式是否被误关或改成 allow，返回（要加进失败计数的数，是否遇到断线）（沿用 #330；#1467）。
+    「确实发生过改动」走上报载荷：这两条副作用在哪些机型上成立，只有报告里能看到。"""
     try:
-        changed, failed = restore_appops(reader, modes)
+        current = {
+            package: appops_mode(reader, package)
+            for package, original in sorted(modes.items())
+            if original not in APPOPS_DENIED and original != "unknown"
+        }
+        denied = denied_appops(reader, modes, current=current)
+        changed, failed = restore_appops(reader, modes, current=current)
     except adb_link.DeviceLost:
         print("  ✗ 手机断开，没能核对通知权限模式是否被页面改动")
-        return 1
+        return 1, True
+    if denied:
+        events.payload("appops-denied\t" + ",".join(denied))
+        print(f"  ✗ 应用通知被关掉：{'、'.join(denied)}（若你没手动关过，请在系统设置里重新打开该应用的通知）")
     if changed:
         events.payload("appops-changed\t" + ",".join(changed))
     done = [package for package in changed if package not in failed]
@@ -753,7 +777,13 @@ def restore_report(reader, modes):
         print(f"  · 通知权限模式：{'、'.join(done)} 由 default 变成 allow，已写回 default 并核对")
     if failed:
         print(f"  ✗ 通知权限模式没能恢复原值：{'、'.join(failed)}")
-    return 1 if failed else 0
+    return (1 if denied or failed else 0), False
+
+
+def restore_report(reader, modes):
+    """对外收尾核对入口：返回要加进失败计数的数（沿用 #330；#1467）。"""
+    count, _ = _restore_report(reader, modes)
+    return count
 
 
 def disabled_at(p, xy):
@@ -1027,6 +1057,9 @@ def run(a):
                     break                       # 锁屏、点错开关、断开：整批停下，不再重试
             if p is not None and not gone:
                 p.shell("input keyevent HOME")   # 只读 / 无需改动时不操作手机页面
+        except adb_link.DeviceLost:
+            gone = True
+            raise
         finally:
             if p is not None:
                 p.close()
@@ -1035,8 +1068,10 @@ def run(a):
                     reader.shell(f"settings put global stay_on_while_plugged_in {stay_on}")
                 except RuntimeError:
                     pass                        # 手机已断开：收尾一步会再改回
-            if p is not None:
-                failures += restore_report(reader, modes)
+            if p is not None and not gone:
+                delta, lost = _restore_report(reader, modes)
+                failures += delta
+                gone = gone or lost
         print(f"拨了 {changed} 个，{time.time()-t0:.0f} 秒")
         if gone:
             sys.exit(1)                 # 手机已断开：上面已说明原因，不再回读

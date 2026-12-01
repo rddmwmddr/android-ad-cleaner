@@ -1245,6 +1245,45 @@ class RestoreReportTests(unittest.TestCase):
             self.assertEqual(chan.restore_report(reader, {"com.a": "default"}), 1)
         self.assertIn("没能核对", out.getvalue())
 
+    def test_newly_denied_apps_fail_the_step_and_emit_payload(self):
+        """#1467：原值未拒、现值变 ignore/deny 时判失败、点名包名、发载荷且不写回，顺序先反向后正向。"""
+        reader = FakeReader({"com.a": "ignore", "com.b": "deny", "com.c": "foreground", "com.d": "allow"})
+        modes = {"com.a": "allow", "com.b": "default", "com.c": "foreground", "com.d": "default"}
+        with patch.object(chan.events, "payload") as payload, contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = chan.restore_report(reader, modes)
+        text = out.getvalue()
+        self.assertEqual((rc, [c.args[0] for c in payload.call_args_list], reader.writes),
+                         (1, ["appops-denied\tcom.a,com.b", "appops-changed\tcom.d"],
+                          ["cmd appops set com.d POST_NOTIFICATION default"]))
+        self.assertIn("应用通知被关掉：com.a、com.b（若你没手动关过", text)
+        self.assertLess(text.index("应用通知被关掉"), text.index("通知权限模式"))
+
+    def test_originally_denied_apps_do_not_trigger_false_alarm(self):
+        """#1467：原值本就在 ignore / deny 的应用不命中、不误报、不发载荷。"""
+        reader = FakeReader({"com.a": "deny", "com.b": "ignore", "com.c": "allow"})
+        modes = {"com.a": "ignore", "com.b": "deny", "com.c": "allow"}
+        with patch.object(chan.events, "payload") as payload, contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = chan.restore_report(reader, modes)
+        payload.assert_not_called()
+        self.assertEqual((rc, out.getvalue(), reader.writes), (0, "", []))
+
+    def test_unreadable_original_or_current_mode_is_ignored(self):
+        """#1467：原值 unknown 或现值读不出来时都不判失败、不发载荷、也不写回。"""
+        reader = FakeReader({"com.a": "ignore"}, read_fails={"com.b"})
+        modes = {"com.a": "unknown", "com.b": "allow"}
+        with patch.object(chan.events, "payload") as payload, contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = chan.restore_report(reader, modes)
+        payload.assert_not_called()
+        self.assertEqual((rc, out.getvalue(), reader.writes), (0, "", []))
+
+    def test_link_lost_while_checking_denied_reports_once(self):
+        """#1467：收尾核对 allow 包遇到断线时沿用既有说明，只报一次。"""
+        reader = FakeReader({"com.a": "ignore", "com.b": "allow"}, lost={"com.a", "com.b"})
+        with patch.object(chan.events, "payload") as payload, contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = chan.restore_report(reader, {"com.a": "allow", "com.b": "default"})
+        payload.assert_not_called()
+        self.assertEqual((rc, out.getvalue().count("没能核对")), (1, 1))
+
 
 DUMP_ON = """PackagePreferences:
   AppSettings: com.example (10200) importance=DEFAULT
@@ -1266,21 +1305,28 @@ class BatchAppOpsTests(unittest.TestCase):
 
         def shell(self, command, timeout=60):
             if command.startswith("dumpsys notification"):
+                if self.lost:
+                    raise adb_link.lost("adb: device 'test' not found")
                 return Mock(output=DUMP_ON if self.channel_on else DUMP_OFF)
             return super().shell(command, timeout=timeout)
 
-    def run_off(self, reader, write_fails=()):
+    def run_off(self, reader, write_fails=(), after_mode="allow", on_toggle=None, on_home=None):
         reader.write_fails = set(write_fails)
         items = [("com.example", "promo", "营销通知")]
 
         def toggle(*_args):
+            if on_toggle is not None:
+                return on_toggle()
             reader.channel_on = False          # 页面把渠道关掉
-            reader.modes["com.example"] = "allow"   # 副作用：权限模式被页面改成 allow
+            reader.modes["com.example"] = after_mode
             return chan.Outcome(chan.DONE)
 
         phone = Mock()
         phone.conn = SimpleNamespace(reader=reader, serial="test", pause_at_lock_check=False)
         phone.wait_unlocked = Mock(return_value=True)
+        if on_home is not None:
+            phone.shell = Mock(side_effect=on_home)
+        err = io.StringIO()
         with patch.object(chan, "ShellPhone", return_value=reader), \
              patch.object(chan, "load", return_value=items), \
              patch.object(chan, "Phone", return_value=phone), \
@@ -1288,14 +1334,17 @@ class BatchAppOpsTests(unittest.TestCase):
              patch.object(chan.events, "payload") as payload, \
              patch.object(chan, "toggle", side_effect=toggle) as toggled, \
              patch.object(sys, "argv", ["chan_fast.py", "-s", "test", "off", "x.tsv"]), \
-             contextlib.redirect_stdout(io.StringIO()) as out:
+             contextlib.redirect_stdout(io.StringIO()) as out, \
+             contextlib.redirect_stderr(err):
             try:
                 chan.main()
                 code = 0
             except SystemExit as e:
-                code = e.code
+                code = e.code if isinstance(e.code, int) else 1
+                if not isinstance(e.code, int):
+                    err.write(str(e.code))
         toggled.assert_called_once()
-        return code, out.getvalue(), payload
+        return code, out.getvalue() + err.getvalue(), payload
 
     def test_batch_writes_the_page_side_effect_back(self):
         reader = self.Reader({"com.example": "default"})
@@ -1326,6 +1375,42 @@ class BatchAppOpsTests(unittest.TestCase):
         code, out, _payload = self.run_off(reader)
         self.assertEqual(code, 1)
         self.assertIn("没能恢复原值", out)
+
+    def test_batch_exits_non_zero_when_app_notifications_become_denied(self):
+        """#1467：整批收尾发现待办应用通知变成 ignore 时退出码为 1，点名包名且不写回。"""
+        reader = self.Reader({"com.example": "allow"})
+        code, out, payload = self.run_off(reader, after_mode="ignore")
+        self.assertEqual((code, reader.modes["com.example"], reader.writes), (1, "ignore", []))
+        self.assertIn("应用通知被关掉：com.example", out)
+        payload.assert_called_once_with("appops-denied\tcom.example")
+
+    def test_mid_batch_disconnect_does_not_repeat_teardown_error(self):
+        """#1467：拨动中途、按 HOME 或收尾核对断线时，整批只报一次断线说明。"""
+        reader = self.Reader({"com.example": "allow"})
+
+        def fail_midway():
+            reader.lost = {"com.example"}
+            raise adb_link.lost("adb: device 'test' not found")
+
+        code, out, payload = self.run_off(reader, on_toggle=fail_midway)
+        payload.assert_not_called()
+        self.assertEqual((code, "adb 连接断开了" in out, "没能核对" in out), (1, True, False))
+
+        reader_home = self.Reader({"com.example": "allow"})
+
+        def fail_home(*_args):
+            reader_home.lost = {"com.example"}
+            raise adb_link.lost("adb: device 'test' not found")
+
+        code_h, out_h, _ = self.run_off(reader_home, on_home=fail_home)
+        self.assertEqual((code_h, out_h.count("adb 连接断开了"), "没能核对" in out_h), (1, 1, False))
+
+        reader_tail = self.Reader({"com.example": "allow"})
+        code_t, out_t, _ = self.run_off(
+            reader_tail,
+            on_home=lambda *_args: setattr(reader_tail, "lost", {"com.example"}),
+        )
+        self.assertEqual((code_t, "没能核对" in out_t, "adb 连接断开了" in out_t), (1, True, False))
 
 
 # ---- restore_channels_628 ----
