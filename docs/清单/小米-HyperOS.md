@@ -66,6 +66,8 @@ REDMI K80 至尊版（HyperOS 2 / Android 16）结构差异：「隐私与安全
 
 **OS4.0.3.0.XONCNXM / Android 17（CP2A.260605.016）复测差异（2026-11-23，#1527）**：浏览器 20.32.1021111 主界面只有「菜单」（后退 / 窗口 / AI搜索 / 菜单 / 书签 / 搜索框），没有工具栏「设置」齿轮，也没有底部「我的」；主设置走「菜单 → 弹窗里的设置」，落 `com.android.browser/.BrowserSettingsActivity`，也可 `am start -n com.android.browser/.BrowserSettingsActivity` 直达。这段差异落在 `25060RK16C-os4.toml` 变体（`build = "OS4.0"`），`25060RK16C.toml` 主本仍是 HyperOS 2 的工具栏路径。「隐私和安全」在设置页最底部，要往下翻；这版有「个性化内容推荐 / 个性化广告推荐 / 显示猜你想搜模块 / 小说 / 我的网盘 / 自动开启畅读」，没有「我的视频」，「宫格位推送」出厂即关。
 
+**同版本真机复核（2026-12-02）**：系统广告可直达 `com.android.settings/.ad.AdServiceSettings`，页面显示「个性化广告推荐」。全局搜索的「热搜榜单」页有「全网热搜榜」「知乎热搜榜」「闲鱼话题榜」「小米好物」；「应用推荐」页的「展示应用推荐」说明是「在首页展示您的常用应用」，保留。真机只核对入口与状态，未拨动开关。
+
 13 Ultra 和 14 Pro 是 HyperOS 3，共用 `recipes/xiaomi/2304FPN6DC`，入口和 18 系列的 OS4 不完全一样，差异单独列在文末的[「13 Ultra 差异」](#xiaomi-13-ultraos30308的差异)。
 
 ---
