@@ -22,8 +22,11 @@ BROWSER_FLOW = "menu"
 [[segment]]
 name = "系统广告"
 ops = [
-  # 实测：HyperOS 2 的「隐私与安全」页是权限中心，没有「更多安全设置」；改走引擎设置搜索。
-  { kind = "if_setting", kw = "广告服务", ops = [
+  # OS4 可直达「广告服务」；页面未出现预期开关时再试搜索与菜单。
+  { kind = "if_lib_any", calls = [
+    { name = "direct_page", args = ["com.android.settings", ".ad.AdServiceSettings"], kwargs = { expect = "个性化广告推荐" } },
+    { method = "setting", args = ["广告服务"] },
+  ], ops = [
     # 「广告跟踪」以限制/防止开头 = 保护类，off() 会把它拨到开（AGENTS 硬规则 10）。
     { kind = "off", only = ["个性化广告推荐", "广告跟踪"], page = "系统·广告服务" },
     { kind = "back" },

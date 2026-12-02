@@ -195,6 +195,31 @@ class SearchFirstTests(unittest.TestCase):
         self.assertIn("没找到「广告服务」入口", out.getvalue())
 
 
+class K80UltraOs4SystemAdsTests(unittest.TestCase):
+    def walk(self, direct):
+        from catalog.interpreter import LIBRARY
+
+        phone = phone_mock()
+        phone.locked.return_value = False
+        phone.setting.return_value = True
+        open_page = Mock(return_value=direct)
+        path = ROOT / "recipes/xiaomi/25060RK16C/25060RK16C-os4.toml"
+        with patch.dict(LIBRARY, {"direct_page": open_page}):
+            scope, _ = load_recipe(phone, path, ["系统广告"])
+        open_page.assert_called_once_with(
+            phone, scope["rt"], "com.android.settings", ".ad.AdServiceSettings", expect="个性化广告推荐"
+        )
+        phone.off.assert_called_once_with(only=["个性化广告推荐", "广告跟踪"], page="系统·广告服务")
+        self.assertEqual(scope["FAILED_STEPS"], [])
+        return phone
+
+    def test_direct_page_avoids_settings_search(self):
+        self.walk(direct=True).setting.assert_not_called()
+
+    def test_unavailable_direct_page_falls_back_to_settings_search(self):
+        self.walk(direct=False).setting.assert_called_once_with("广告服务")
+
+
 class SystemAdsMenuTests(unittest.TestCase):
     """`system_ads_menu`：两种入口形态下的点击顺序与返回值。"""
 
