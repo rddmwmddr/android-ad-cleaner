@@ -116,7 +116,7 @@ class ReExportTests(unittest.TestCase):
     def test_the_startup_names_are_the_same_objects(self):
         from gui import startup
         for name in ("version_key", "startup_advice", "_attribution", "win_clipboard",
-                     "COPIED_NOTE", "MANUAL_COPY_NOTE"):
+                     "COPIED_NOTE", "MANUAL_COPY_NOTE", "EngineFallbackError"):
             with self.subTest(name=name):
                 self.assertIs(getattr(app, name), getattr(startup, name), f"app.{name} 没有 re-export")
 
@@ -209,6 +209,33 @@ class ClipboardWiringTests(unittest.TestCase):
         with patch.object(app, "IS_WIN", True), patch.object(startup, "win_clipboard", seen.append):
             self.assertTrue(api.copy_text("诊断文本"))
         self.assertEqual(seen, ["诊断文本"])
+
+
+class EnvImagesToleranceTests(unittest.TestCase):
+    """`images` 目录缺失时 `Api.env()` 返回空列表，不让首屏初始化静默挂死（#1495）。"""
+
+    def test_missing_images_dir_returns_empty_list_instead_of_raising(self):
+        from gui import toolpath
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        api = app.Api(directory.name, adb=None)
+        with patch.object(toolpath, "BASE", directory.name):
+            result = api.env()
+        self.assertEqual(result["images"], [])
+        self.assertEqual(result["version"], app.VERSION)
+
+    def test_existing_images_dir_still_lists_sorted_dev_guides_only(self):
+        """旧树也绿，守的是目录存在时只挑排序后 dev-* 教程图的行为不回退。"""
+        from gui import toolpath
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        images = Path(directory.name, "images")
+        images.mkdir()
+        for name in ("dev-2.png", "logo.png", "dev-1.png"):
+            (images / name).write_bytes(b"")
+        api = app.Api(directory.name, adb=None)
+        with patch.object(toolpath, "BASE", directory.name):
+            self.assertEqual(api.env()["images"], ["dev-1.png", "dev-2.png"])
 
 
 if __name__ == "__main__":

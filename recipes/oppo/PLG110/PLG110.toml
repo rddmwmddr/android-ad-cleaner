@@ -30,14 +30,14 @@ code = "step_store"
 name = "浏览器"
 ops = [
   { kind = "print", text = "  将关闭开屏广告、资讯列表广告、个性化搜索与广告推荐；不改默认引擎与主页布局。" },
-  { kind = "lib", name = "app_settings", args = ["com.heytap.browser", "com.heytap.browser.settings.component.BrowserPreferencesPage", "浏览器"] },
-  { kind = "lib", name = "tap_page", args = ["隐私", "com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 4 } },
-  { kind = "lib", name = "tap_page", args = ["广告管理", "com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 2 } },
-  { kind = "lib", name = "close_named_expect", args = [["开屏广告", "资讯列表广告"], "浏览器·广告管理", "com.heytap.browser.settings.component.BrowserPreferenceActivity", "广告管理", 2] },
+  { kind = "lib", name = "app_settings", args = ["com.heytap.browser", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferencesPage", "浏览器"] },
+  { kind = "lib", name = "tap_page", args = ["隐私", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 4 } },
+  { kind = "lib", name = "tap_page", args = ["广告管理", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 2 } },
+  { kind = "lib", name = "close_named_expect", args = [["开屏广告", "资讯列表广告"], "浏览器·广告管理", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity", "广告管理", 2] },
   { kind = "back" },
-  { kind = "lib", name = "wait_page", args = ["com.heytap.browser.settings.component.BrowserPreferenceActivity", "隐私"] },
-  { kind = "lib", name = "tap_page", args = ["个性化管理", "com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 2 } },
-  { kind = "lib", name = "close_named_expect", args = [["个性化搜索推荐", "个性化广告推荐"], "浏览器·个性化管理", "com.heytap.browser.settings.component.BrowserPreferenceActivity", "个性化管理", 2] },
+  { kind = "lib", name = "wait_page", args = ["com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity", "隐私"] },
+  { kind = "lib", name = "tap_page", args = ["个性化管理", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity"], kwargs = { scrolls = 2 } },
+  { kind = "lib", name = "close_named_expect", args = [["个性化搜索推荐", "个性化广告推荐"], "浏览器·个性化管理", "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity", "个性化管理", 2] },
 ]
 
 [[segment]]

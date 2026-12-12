@@ -30,6 +30,8 @@ aside{background:var(--side);border-right:1px solid var(--line);padding:22px 14p
 .side-foot{margin-top:auto;display:flex;flex-direction:column;gap:2px}
 .link{background:none;border:0;color:var(--sub);text-align:left;padding:7px 10px;border-radius:7px;cursor:pointer;font:inherit}
 .link:hover{background:var(--panel);color:var(--text)}
+.link:disabled{opacity:.45;cursor:not-allowed;background:none;color:var(--sub)}
+#boot-error,#boot-error *{-webkit-user-select:text;user-select:text}
 .ver{color:var(--sub);font-size:12px;padding:6px 10px}
 .link.newver{color:var(--accent);font-weight:600;background:var(--accent-weak)}
 main{overflow:auto;padding:30px 36px 40px}
@@ -107,12 +109,12 @@ pre.report{background:var(--log);color:var(--logtext);font-family:var(--mono);fo
     <div class="step" data-s="4"><b>4</b>执行</div>
     <div class="step" data-s="5"><b>5</b>完成</div>
     <div class="side-foot">
-      <button class="link" onclick="openRestore()">↺ 还原改动</button>
-      <button class="link" onclick="api.open_path(S.deviceKind === 'harmony' ? 'harmony' : 'backups')">📁 打开备份文件夹</button>
-      <button class="link" onclick="openSettings()">⚙ 设置</button>
-      <button class="link" onclick="openFeedback()">💬 反馈问题</button>
-      <button class="link" onclick="api.open_url('https://github.com/rddmwmddr/android-ad-cleaner')">？使用说明</button>
-      <button class="link newver" id="newver" onclick="openUpdates()">检查更新</button>
+      <button class="link" disabled onclick="openRestore()">↺ 还原改动</button>
+      <button class="link" disabled onclick="api.open_path(S.deviceKind === 'harmony' ? 'harmony' : 'backups')">📁 打开备份文件夹</button>
+      <button class="link" disabled onclick="openSettings()">⚙ 设置</button>
+      <button class="link" disabled onclick="openFeedback()">💬 反馈问题</button>
+      <button class="link" disabled onclick="api.open_url('https://github.com/rddmwmddr/android-ad-cleaner')">？使用说明</button>
+      <button class="link newver" id="newver" disabled onclick="openUpdates()">检查更新</button>
       <div class="ver" id="ver"></div>
     </div>
   </aside>
@@ -142,13 +144,126 @@ function setStep(n){
 function modal(html, wide){ updateVisible = false; $("#modalbox").innerHTML = html; $("#modalbox").classList.toggle("wide", !!wide); $("#modal").classList.add("show"); }
 function closeModal(){ updateVisible = false; $("#modal").classList.remove("show"); }
 
-window.addEventListener("pywebviewready", async () => {
-  api = window.pywebview.api;
-  ENV = await api.env();
-  $("#ver").textContent = "版本 " + ENV.version;
-  showConnect();
-  updateAction("check_update");
+/* ---------- 启动兜底与全局错误出口（#1495） ---------- */
+const BRIDGE_POLL_MS = 100, BRIDGE_TIMEOUT_MS = 5000;
+const URL_VERSION = new URLSearchParams(location.search).get("v") || "";
+let booted = false, bootDone = false, bootTimer = null, bootTimedOut = false, fatalError = null, bootDiagText = "";
+
+function setSideEnabled(enabled){
+  document.querySelectorAll(".side-foot button").forEach(b => { b.disabled = !enabled; });
+}
+function clientVersion(){
+  return ENV.version || URL_VERSION || "未知";
+}
+function formatError(err){
+  if (!err) return "未知错误";
+  if (typeof err === "string") return err;
+  const name = err.name || "Error";
+  const msg = err.message || "";
+  const head = msg ? `${name}: ${msg}` : String(err);
+  if (!err.stack) return head;
+  return msg && err.stack.includes(msg) ? err.stack : `${head}\n${err.stack}`;
+}
+function bootCardHtml(heading, lead, detail){
+  const ver = clientVersion();
+  const ua = navigator.userAgent || "未知";
+  bootDiagText = [`故障：${heading}`, `客户端版本：${ver}`, `UA：${ua}`, ...(detail ? [`错误详情：\n${detail}`] : [])].join("\n");
+  return `<div class="card" id="boot-error">
+      <h3>${esc(heading)}</h3>
+      <p class="lead" style="margin:0 0 12px">${esc(lead)}</p>
+      <div class="kv" style="margin-bottom:10px"><small>客户端版本</small><span id="boot-ver">${esc(ver)}</span></div>
+      <div class="kv" style="margin-bottom:10px"><small>浏览器内核（UA）</small><span id="boot-ua" style="font-family:var(--mono);font-size:12px;word-break:break-all">${esc(ua)}</span></div>
+      ${detail ? `<pre class="report" id="boot-detail">${esc(detail)}</pre>` : ""}
+      <textarea id="boot-diag-raw" class="hide" readonly>${esc(bootDiagText)}</textarea>
+      <div id="boot-copy-msg" class="note info hide" style="margin-top:12px"></div>
+      <div class="actions"><button class="btn" id="boot-copy" onclick="copyBootDiag()">复制诊断</button></div>
+    </div>`;
+}
+function paintBootPanel(heading, lead, detail, inline){
+  const el = main();
+  if (!el) return;
+  const card = bootCardHtml(heading, lead, detail);
+  if (inline){
+    const old = $("#boot-error");
+    if (old) old.remove();
+    const wrap = document.createElement("div");
+    wrap.innerHTML = card;
+    el.prepend(wrap.firstElementChild);
+    return;
+  }
+  el.innerHTML = `<h1>${esc(heading)}</h1>` + card;
+}
+async function copyBootDiag(){
+  let ok = false;
+  if (api && typeof api.copy_text === "function"){
+    try { ok = !!(await api.copy_text(bootDiagText)); } catch (_e) { ok = false; }
+  }
+  if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === "function"){
+    try { await navigator.clipboard.writeText(bootDiagText); ok = true; } catch (_e) { ok = false; }
+  }
+  if (!ok && typeof document.execCommand === "function"){
+    const raw = $("#boot-diag-raw");
+    if (raw){
+      raw.classList.remove("hide");
+      try { raw.focus(); raw.select(); ok = !!document.execCommand("copy"); } catch (_e) { ok = false; }
+      raw.classList.add("hide");
+    }
+  }
+  const msg = $("#boot-copy-msg");
+  if (msg){
+    msg.textContent = ok ? "诊断信息已复制到剪贴板，可以直接粘贴到反馈里。" : "自动复制未成功，请手动选中上方文字按 Ctrl+C 复制。";
+    msg.classList.remove("hide");
+  }
+  return ok;
+}
+function reportFatalError(err){
+  if (fatalError !== null || (!booted && bootTimedOut)) return;
+  fatalError = formatError(err);
+  clearInterval(bootTimer); bootTimer = null;
+  closeModal();
+  paintBootPanel("界面运行出错", "捕获到未处理的脚本错误，请复制下方诊断信息反馈给维护者。", fatalError, bootDone);
+}
+window.onerror = (_msg, _src, _line, _col, err) => {
+  reportFatalError(err || _msg);
+};
+window.addEventListener("unhandledrejection", ev => {
+  ev.preventDefault();
+  reportFatalError(ev.reason);
 });
+
+function bridgeReady(){
+  /* pywebview 在 document-start 先注入 api: {} 空壳，等 finish.js 跑完 _createApi 才有方法。 */
+  return Boolean(window.pywebview && window.pywebview.api && typeof window.pywebview.api.env === "function");
+}
+async function boot(){
+  if (booted || !bridgeReady()) return;
+  booted = true;
+  clearInterval(bootTimer); bootTimer = null;
+  try {
+    api = window.pywebview.api;
+    ENV = await api.env();
+    if (fatalError !== null) return;
+    $("#ver").textContent = "版本 " + ENV.version;
+    setSideEnabled(true);
+    showConnect();
+    bootDone = true;
+    updateAction("check_update");
+  } catch (err) {
+    reportFatalError(err);
+  }
+}
+window.addEventListener("pywebviewready", boot);
+const bootStartedAt = Date.now();
+boot();
+if (!booted){
+  bootTimer = setInterval(() => {
+    if (bridgeReady()){ boot(); return; }
+    if (!booted && !bootTimedOut && fatalError === null && Date.now() - bootStartedAt >= BRIDGE_TIMEOUT_MS){
+      bootTimedOut = true;
+      paintBootPanel("窗口桥没有起来", "界面未能连上本地客户端服务，按钮暂时无法响应。请复制下方诊断信息反馈给维护者。");
+    }
+  }, BRIDGE_POLL_MS);
+}
 
 /* ---------- 应用内更新 ---------- */
 let updateState = {}, updateVisible = false, updateTimer = null, updateSource = "gitee", updateRequest = 0;
@@ -338,9 +453,9 @@ function showConnect(){
   oldInstallNotice();
   adbWarning();
   if (!ENV.adb) renderAdb();
-  if (ENV.adb) refreshDevices();
+  if (ENV.adb) refreshDevices().catch(() => {});
   if (ENV.harmony) refreshHarmonyDevices();
-  pollDev = setInterval(() => { if (ENV.adb) refreshDevices(); if (ENV.harmony) refreshHarmonyDevices(); }, 2000);
+  pollDev = setInterval(() => { if (ENV.adb) refreshDevices().catch(() => {}); if (ENV.harmony) refreshHarmonyDevices(); }, 2000);
 }
 let oldQueried = false, OLD_INSTALL = "";
 function oldInstallNotice(){
@@ -560,7 +675,7 @@ function showRun(){
   clearInterval(pollJob);                  // 再次进入执行页时旧定时器还在：不停掉就两个一起问（#662）
   pollSeq++;                               // 上一轮还在路上的结果作废，不要再画进这次（#676）
   polling = false;
-  pollJob = setInterval(tick, 500);
+  pollJob = setInterval(() => { tick().catch(() => {}); }, 500);
 }
 let polling = false, pollStart = 0, pollSeq = 0;
 const POLL_TIMEOUT = 10000;                // 一次 poll 超过这么久没回来就当它废了，允许重发（#676）

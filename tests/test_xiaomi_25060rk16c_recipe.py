@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT / "tool"))
 sys.path.insert(0, str(ROOT / "tests"))
 import fast
 import run
-from fixtures import Clock, clocked, fake_phone, load_recipe, stub
+from fixtures import Clock, clocked, fake_phone, load_recipe, phone_mock, stub
+from phone.toggler import plan_switches
 
 RECIPE_DIR = ROOT / "recipes/xiaomi/25060RK16C"
 MAIN = RECIPE_DIR / "25060RK16C.toml"
@@ -70,6 +71,21 @@ class K80UltraOs4VariantTests(unittest.TestCase):
         p = fake_phone()
         scope, _out = load_recipe(p, VARIANT)
         self.assertIn("HOT", scope["rt"].constants)
+
+    def test_variant_includes_both_additional_os4_hot_lists(self):
+        phone = phone_mock()
+        phone.locked.return_value = False
+        phone.entry.side_effect = lambda title, **_: title in {"首页展示模块", "热搜榜单"}
+        phone.find.return_value = None
+        labels = ["全网热搜榜", "闲鱼话题榜", "小米好物", "知乎热搜榜"]
+        rows = [(label, True, (100, 300)) for label in labels]
+        phone.switches.return_value = rows
+        scope, _ = load_recipe(phone, VARIANT, ["全局搜索"])
+
+        self.assertEqual(scope["FAILED_STEPS"], [])
+        hot_lists = next(call for call in phone.off.call_args_list if call.kwargs["page"] == "搜索·热搜榜单")
+        plan = plan_switches(rows, only=hot_lists.kwargs["only"], screen_h=2400)
+        self.assertEqual([(title, state) for title, _, state in plan.targets], [(label, False) for label in labels])
 
     def test_variant_enters_the_settings_page_through_lib(self):
         const, ops = _browser_ops(VARIANT)

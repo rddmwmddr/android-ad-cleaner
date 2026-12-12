@@ -2,6 +2,7 @@
 import json
 import os
 import plistlib
+import signal
 import stat
 import subprocess
 import sys
@@ -1349,7 +1350,12 @@ class ParentAliveTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == 'nt', 'Windows 上 os.kill(pid, 0) 不是空操作')
     def test_posix_own_pid_is_alive_and_a_dead_pid_is_not(self):
-        self.assertIs(install.parent_alive(os.getpid()), True)
+        # #1577：mutmut 将 os.kill(pid, 0) 变异为 1（SIGHUP）时，对本进程发信号不能误杀测试进程
+        saved = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            self.assertIs(install.parent_alive(os.getpid()), True)
+        finally:
+            signal.signal(signal.SIGHUP, saved)
         self.assertIs(install.parent_alive(4_000_000), False)
 
     @unittest.skipIf(os.name == 'nt', 'Windows 上 os.kill(pid, 0) 不是空操作')

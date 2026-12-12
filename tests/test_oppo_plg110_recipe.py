@@ -63,6 +63,61 @@ class Plg110RecipeTests(unittest.TestCase):
         self.assertIn("com.heytap.quicksearchbox", run.NEVER)
         self.assertIn("com.coloros.assistantscreen", run.NEVER)
 
+    def test_browser_segment_matches_package_prefixed_focus_activity(self):
+        """#1591: PLG110 浏览器段在 raise 模式下应匹配带包名前缀的前台 Activity。"""
+        from types import SimpleNamespace
+
+        state = {"focus": "com.android.launcher/.Launcher", "page": ""}
+        pages = {
+            "浏览器": [("隐私", (100, 300), {"class": "android.widget.TextView"})],
+            "隐私": [
+                ("广告管理", (100, 300), {"class": "android.widget.TextView"}),
+                ("个性化管理", (100, 500), {"class": "android.widget.TextView"}),
+            ],
+            "广告管理": [],
+            "个性化管理": [],
+        }
+        switches_by_page = {
+            "广告管理": [("开屏广告", False, (900, 300)), ("资讯列表广告", False, (900, 500))],
+            "个性化管理": [("个性化搜索推荐", False, (900, 300)), ("个性化广告推荐", False, (900, 500))],
+        }
+
+        def shell(cmd, timeout=None):
+            if "com.heytap.browser" in cmd:
+                state["focus"] = "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferencesPage"
+                state["page"] = "浏览器"
+            return SimpleNamespace(output="", exit_code=0)
+
+        phone = fixtures.fake_phone(clock=fixtures.Clock(), shell=shell)
+        fixtures.stub(phone, "focus", lambda *a, **kw: state["focus"])
+        fixtures.stub(phone, "locked", lambda *a, **kw: False)
+        fixtures.stub(phone, "texts", lambda *a, **kw: [
+            (state["page"], (50, 50), {"class": "android.widget.TextView"})
+        ] + pages.get(state["page"], []))
+        fixtures.stub(phone, "switches", lambda *a, **kw: switches_by_page.get(state["page"], []))
+
+        def tap(target, *args, **kw):
+            if target in pages:
+                state["focus"] = "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity"
+                state["page"] = target
+                return True
+            return False
+
+        def back(*args, **kw):
+            if state["page"] in ("广告管理", "个性化管理"):
+                state["page"] = "隐私"
+                state["focus"] = "com.heytap.browser/com.heytap.browser.settings.component.BrowserPreferenceActivity"
+
+        fixtures.stub(phone, "tap", tap)
+        fixtures.stub(phone, "back", back)
+
+        self.read_switches = Mock(side_effect=[
+            {"开屏广告": False, "资讯列表广告": False},
+            {"个性化搜索推荐": False, "个性化广告推荐": False},
+        ])
+        scope, _ = fixtures.load_recipe(phone, RECIPE, only=["浏览器"])
+        self.assertEqual(scope["RESULTS"], [("浏览器", "完成")])
+        self.assertEqual(scope["VERIFIED_SWITCHES"], 4)
 
 if __name__ == "__main__":
     unittest.main()
