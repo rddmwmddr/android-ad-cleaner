@@ -35,7 +35,7 @@ EngineFallbackError = startup.EngineFallbackError
 
 
 APP_NAME = "肉呆去广告"
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 FROZEN = getattr(sys, "frozen", False)
 IS_WIN = platform.system() == "Windows"
 
