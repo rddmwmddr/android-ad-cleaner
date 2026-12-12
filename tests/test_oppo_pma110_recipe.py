@@ -155,6 +155,24 @@ class Pma110RecipeTests(unittest.TestCase):
             self.scope["hide_carousel"]()
         self.p.click.assert_not_called()
 
+    def test_carousel_master_switch_already_off_skips_collapsed_radios(self):
+        """#1580：plg_style 在「推荐服务」总开关原已关闭时同样直接确认，不再读取已收起的单选节点。"""
+        activity = self.scope["ASSISTANT"] + "setting.recommendservice.RecommendServiceSettingActivity"
+        self.p.focus.return_value = activity
+        self.scope["wait_page"] = Mock()
+        self.scope["read_switches"] = Mock(return_value={"推荐服务": False})
+        self.p.tree.return_value = ET.fromstring('<hierarchy/>')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.scope["hide_carousel"]()
+        self.scope["wait_page"].assert_called_once_with(activity, "推荐服务")
+        self.scope["read_switches"].assert_called_once_with(activity, "推荐服务", max_screens=1)
+        self.p.tree.assert_not_called()
+        self.p.click.assert_not_called()
+        self.assertEqual(self.p.changed, [])
+        self.assertEqual(self.scope["VERIFIED_SWITCHES"], 1)
+        self.assertIn("总开关原已关闭", buf.getvalue())
+
 
 class Pma110ThemeReopenTests(unittest.TestCase):
     """主题商店的 `reopen=` 回调（#1371）：这一段转成数据后，「确认后退回设置」那两步写在
